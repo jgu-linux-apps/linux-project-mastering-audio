@@ -39,6 +39,15 @@ It is not another Audacity – just what you need. The interface is available in
    **AUTO-TUNE** detects the pitch every 10 ms and snaps it hard to the nearest semitone (A = 440 Hz) using its own
    TD-PSOLA engine – no extra libraries.
 
+   **Smart Vocal Processing** (automatic, every option except MANUAL and Sample): before processing, each recording is
+   analyzed – tonal balance, boom / mud / harshness / air, sibilance and where it sits, dynamics and crest, clipping,
+   an inverted channel, noise. The option's chain is then gently adapted to that recording: a higher low-cut (never
+   above the lowest sung note), up to three corrective EQ bands (max ±3 dB, only for clear deviations), de-esser
+   threshold and band, compressor threshold / ratio (less on an already squashed take), less saturation on clipped or
+   noisy takes, clipped peaks redrawn, audible **breaths** between phrases turned down (before and after the compressor, about −15 dB in total; not removed) and a
+   final peak guard (−1 dBTP). The option's own EQ stays, so its character is
+   kept; the analysis is deterministic and the original files are never touched. What was changed is in the log.
+
    With **MANUAL**, slider tiles appear under the tracks (2–4 per row depending on window width):
    **Tone (EQ)** – low cut, body 200 Hz, mud 350 Hz, presence 3.5 kHz, air 12 kHz; **Compression** – threshold, ratio,
    attack, release; **De-esser & saturation**; **Space** – reverb, pre-delay, echo and echo repeats. Changes are heard
@@ -222,23 +231,56 @@ Layout: `src/pma/engine/vocal.py` (vocal mastering, effects, auto-tune, merging)
 true peak, compressor, limiter), `src/pma/engine/export.py` (WAV/MP3/MP4), `src/pma/ui/` (GTK4/libadwaita, themes,
 live GStreamer mixer and A/B player), `tests/` (test track generators).
 
+## Smart Album Mastering
+
+In **Album → Mastering** choose **Smart (automatic)**. The whole album is analyzed together (tone in six zones –
+deep bass, bass, low-mids, mids, presence, air – plus dynamics), a common reference is found (the median of the
+songs, outliers left out; or the **Reference Track** if one is set) and **every song gets its own chain**: the
+light “Gentle” glue (or the style the Reference Track suggests) plus corrective EQ only in the zones where that song
+clearly sticks out – more than 1.5 dB and more than the album's usual spread, through most of the song – and only by
+half the difference (max ±2–2.5 dB). Compression changes only for a song far jumpier (a bit more glue) or already
+squashed (less compression, less saturation) than the rest. Songs that already fit get no tone correction, a
+bass-heavy *album* stays bass-heavy, a quiet intro stays quiet. Loudness is then matched by the chosen method and
+profile (CD / Streaming / Apple / Loud / custom) with the true-peak ceiling, as before. Each song row shows what Smart
+will do; the 20 s preview and A/B work per song; the originals are never changed. The report ends with a
+plain-language album summary: how consistent the tone and loudness are (before → after), dynamics, which songs got
+the most corrections, what was done to each song and its final LUFS / true peak / LRA, and what still stands out.
+
+## Mastering Doctor
+
+**Effects → Mastering Doctor…** (and *Check the songs* on the Album page) – one engine for both tabs:
+**Analyze** → a readable report → **Apply fixes** → listen **Before / After** (same loudness) → **Accept** or **Undo**.
+
+- **Album** – checks a finished song: tonal balance (bass, mud, harshness, air), sub-30 Hz rumble, dynamics (PLR, LRA),
+  digital clipping, true peak, stereo (inverted channel, out-of-phase bass, mono compatibility, L/R balance), DC
+  offset, loudness. Only real defects with a safe fix are corrected: DC, polarity, short clipped peaks, rumble (28 Hz,
+  zero-phase), bass below 120 Hz to mono, balance (max 1.5 dB), gentle EQ cuts (max 2 dB, half of the excess). A tonal
+  deviation must be outside a wide window of finished mixes **and** present in most of the song – one bright chorus is
+  arrangement, not a defect. Strong bass, compression, saturation and wide stereo are character: at most an
+  *info* line. Over-compression and poor mono compatibility are reported as warnings without automatic changes. A good
+  song gets **“no changes”**. Fixes go into a copy in the cache (level-matched); the original file is never touched,
+  the accepted copy is what gets normalized, and the choice is saved in the project.
+- **Vocals** – the same diagnosis for a vocal recording; *After* is the vocal processed by Smart Vocal Processing.
+- **Export** – the report after normalization ends with a Mastering Doctor quality check of every song.
+
 ## Version history
 
-- **0.19.8** – fix: with “Selected larger” the timeline grows when a lane is selected, so the last lane is never cut off under the scrollbar.
-- **0.19.7** – fix: “Scratch → then vocal” fits the actual phrase (detects where the vocal ends inside the selection), so the vocal ending is heard instead of the silence at the end of the selection.
-- **0.19.6** – Intro scratch “Scratch → then vocal” fits the selection: about half is scratch (on the beat grid), a light “tyky tyky” chirp hand-off with the vocal gated in 16ths, then the end of the phrase, ending exactly at the selection end.
-- **0.19.5** – fix: Intro scratch uses what you actually hear in the selection (the pasted clip, not the parent track’s old cut-out audio) and mutes the original in every track/clip of the selection.
-- **0.19.4** – Intro scratch “Scratch → then vocal (DJ drop)” (default): one clip with the scratched word followed by the whole phrase (smooth hand-off), the original in the selection is muted; Effects menu is now Effects → Scratches ▸.
-- **0.19.3** – fix: Intro scratch was silent after an earlier “instead of the start” (it read the already silenced mix) – it now always scratches the original vocal; ▶ Preview in the dialog plays the scratch over the beat with the vocal coming in, before adding it.
-- **0.19.2** – fix: Intro scratch works on the selection / selected clip (first phrase inside it, from the mixed track audio) instead of the start of the whole track; “instead of the start” silences only the scratched bars.
-- **0.19.1** – Intro scratch finds the first real vocal phrase (ignores clicks, breaths and quiet ad-libs at the start); scratch tools moved to a new “Effects” menu in the timeline toolbar.
-- **0.19.0** – Intro scratch: select a vocal track and the DJ hand scratches its first word in time with the beat (1–8 bars, before the vocal or instead of its first bars), added as a new track while the rest of the vocal stays; DJ booth no longer cut off on the right.
-- **0.18.4** – DJ booth: draggable seek bar on each deck (beat seek moves the acapella too), clear AUTO ON highlight (red button, label, platter ring), auto scratch starts on the nearest audible word instead of silence.
-- **0.18.3** – DJ booth: the acapella deck plays together with the beat (“With beat”, aligned as in the project) instead of staying silent until scratched.
-- **0.18.2** – fix: DJ booth decks stuck on “Loading…” (loading now runs in the booth’s own threads, not the app’s process pool).
-- **0.18.1** – DJ booth: deck A loads the project backing track automatically (or “No beat”), deck B lists the vocal tracks open in the project.
-- **0.18.0** – DJ booth auto scratch: a virtual DJ hand scratches deck B in time with deck A’s detected beat (baby, chirp, transformer, tear, flare, scribble, drop or a full DJ routine with rests), with human timing and reach variations and adjustable hand reach.
-- **0.17.0** – DJ booth: two live vinyl decks (beat with or without acapella / acapella or scratch sound), sharp scratch crossfader with CUT, mouse scratching on the platter, cue, loop, pitch, keyboard shortcuts and recording the performance into a new track. The Scratch button now opens the booth; pattern presets moved to the right-click menu.
+- **0.25.0** – **Smart Album Mastering**: the album is analyzed as a whole and every song gets its own mastering chain (corrective EQ only where it sticks out from the album, compression only when its dynamics are far off), Reference Track support, per-song notes, plain-language album report.
+- **0.24.2** – breaths are much quieter: turned down before and again after the compressor (the compressor used to lift them almost to the singing level).
+- **0.24.1** – performance: opening a project with 10–20 vocals no longer freezes the computer – pitch detection, loudness, de-esser, compressor and reverb work in small chunks (render peak about 0.4 GB instead of ~3 GB per track, same sound), and the number of parallel renders follows free RAM.
+- **0.24.0** – **Mastering Doctor** (Effects menu + Album): analysis, report, safe one-click fixes in a copy, Before / After listening, Accept / Undo, quality check in the export report; Smart Vocal Processing turns down audible breaths between phrases (−9 dB). Fix: export always goes next to the original songs.
+- **0.23.0** – Smart Vocal Processing: every vocal option (except MANUAL / Sample) analyzes the recording and adapts its chain automatically (low-cut, corrective EQ, de-esser, compressor, saturation, clip repair, peak guard) within safe limits – no new sliders; MANUAL and older projects work as before.
+- **0.22.1** – compact Manual dialog: wide window, two columns of cards, one line per slider (name · slider · value), preview bar on top, Cancel / Apply in the header.
+- **0.22.0** – Effects → Mastering → Manual… opens a dialog for the selected vocal: all manual sliders, ▶ preview of the selected part (or 10 s from the cursor), Apply; settings are per track and saved in the project.
+- **0.21.4** – fix: Effects submenus no longer freeze the app; opening one closes the other, closing the menu closes both.
+- **0.21.3** – Effects → Mastering ▸ submenu: every vocal style (same as the cards on the Vocal tab, current one ticked) and Level all.
+- **0.21.2** – Effects → Scratches ▸ submenu (room for more effect groups).
+- **0.21.1** – clearer Effects menu: Quick scratch, Scratch into the vocal, DJ booth – each with its own icon and a one-line description.
+- **0.21.0** – the backing lane can be selected (alone or together with vocals) and edited: Silence, Cut / Delete (silence), Ctrl+Z; edits are saved in the project.
+- **0.20.3** – fix: Move / Select tool buttons back on the timeline bar (in sync with Edit menu), so lanes can be selected and edited again.
+- **0.20.2** – fix: scratch effects visible again in the Effects menu (section “Scratches” with icons).
+- **0.20.1** – everything in the menu bar with icons (move / select tools in Edit); timeline bar keeps only lane size and zoom; header keeps Vocal / Album.
+- **0.20.0** – standard menu bar (File: new, open, open recent, save, save as, quit; Edit: undo, cut, copy, paste, silence; Effects), Vocal / Album switcher next to Open, lane size under one icon with a new **Huge** size; transport buttons removed from the timeline bar (bottom transport stays).
 - **0.16.1** – fix: Small / Medium / Large also work with “Selected larger” on (selected lane = size + 50 px, others = half).
 - **0.16.0** – more natural scratches (minimum-jerk hand motion, platter inertia, speed-dependent anti-aliasing instead of harsh digital artefacts, darker and quieter slow moves, light vinyl noise only while the record moves, ±5 ms human timing); transport bar with rectangular buttons (to start, play / pause, stop, to end, loop of the selection); **New project** button (Ctrl+N).
 - **0.15.1** – the window scales properly when not maximized (the toolbar scrolls and shows icons only in a narrower window); smaller option tiles; a click anywhere on a lane moves the playback cursor there, like in Audacity.

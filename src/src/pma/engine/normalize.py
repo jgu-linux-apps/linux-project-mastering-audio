@@ -163,6 +163,9 @@ def _job(idx, info_path, kind, value, out_dir, formats, wav_quality, cover, meta
         L.log(f"{name}: {fmt.upper()} zapisany, true peak {f['true_peak']:.2f} dBTP", "ok", tag="export")
     st = dict(lufs=dsp.integrated_lufs(y, fs), loud=loud_level(y, fs), true_peak=dsp.true_peak_db(y), limited=lim,
               lra=dsp.loudness_range(y, fs), comp=comp)
+    if isinstance(master_key, master.MasterPreset):          # Smart Album: barwa po masteringu (kontrola spójności)
+        from .album_smart import zones_of
+        st["zones"] = zones_of(y, fs)
     if lim > SQUASH_WARN_DB:
         L.log(f"{name}: limiter ściął szczyty o {lim:.1f} dB – master może brzmieć płasko", "warn", tag="album")
     return idx, st, files

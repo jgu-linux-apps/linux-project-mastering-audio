@@ -94,17 +94,32 @@ def _k_weighting(fs):
     return np.concatenate([s1, s2], axis=0)
 
 
-def _block_powers(x, fs, block_s, hop_s):
+def _block_powers(x, fs, block_s, hop_s, chunk=1 << 18):
+    """Moc bloków K-ważonych (suma kanałów). Filtr i sumy liczone w paczkach – mało pamięci
+    nawet dla długich plików (wcześniej kilka kopii całego sygnału w float64)."""
     x = as2d(x)
-    y = signal.sosfilt(_k_weighting(fs), x.astype(np.float64), axis=0)
-    cs = np.vstack([np.zeros((1, y.shape[1])), np.cumsum(y * y, axis=0)])
     n = int(round(block_s * fs))
     h = int(round(hop_s * fs))
-    if len(y) < n:
-        return np.array([np.sum(cs[-1] / max(len(y), 1))])
-    starts = np.arange(0, len(y) - n + 1, h)
-    z = (cs[starts + n] - cs[starts]) / n          # (bloki, kanały)
-    return z.sum(axis=1)                            # wagi kanałów L/R = 1.0
+    sos = _k_weighting(fs)
+    zi = np.zeros((sos.shape[0], 2, x.shape[1]))
+    if len(x) < n:
+        y = signal.sosfilt(sos, x.astype(np.float64), axis=0)
+        return np.array([float((y * y).sum()) / max(len(y), 1)])
+    # sumy y² w kawałkach długości g (= NWD bloku i skoku), potem bloki = sumy kolejnych kawałków
+    g = math.gcd(n, h)
+    parts = []
+    carry = np.zeros((0, x.shape[1]))
+    for s0 in range(0, len(x), chunk):
+        y, zi = signal.sosfilt(sos, x[s0:s0 + chunk].astype(np.float64), axis=0, zi=zi)
+        y = np.vstack([carry, y * y]) if len(carry) else y * y
+        k = len(y) // g
+        parts.append(y[:k * g].reshape(k, g, -1).sum(axis=(1, 2)))
+        carry = y[k * g:]
+    p = np.concatenate(parts)
+    cs = np.concatenate([[0.0], np.cumsum(p)])
+    nb, hb = n // g, h // g
+    starts = np.arange(0, len(p) - nb + 1, hb)
+    return (cs[starts + nb] - cs[starts]) / n        # wagi kanałów L/R = 1.0
 
 
 def _lufs_from_power(p):
@@ -185,9 +200,14 @@ def compressor(x, fs, thr_db, ratio, attack_ms, release_ms, knee_db=8.0):
     blk = max(16, int(fs * 0.002))
     n = len(x)
     nb = (n + blk - 1) // blk
-    xp = np.zeros((nb * blk, x.shape[1]), dtype=np.float64)
-    xp[:n] = x
-    ms = (xp.reshape(nb, blk, -1) ** 2).mean(axis=1).max(axis=1)
+    ms = np.empty(nb)
+    step = 1 << 14                                      # bloki w paczkach (pamięć)
+    for b0 in range(0, nb, step):
+        seg = np.asarray(x[b0 * blk:min(n, (b0 + step) * blk)], dtype=np.float64)
+        k = (len(seg) + blk - 1) // blk
+        if len(seg) < k * blk:
+            seg = np.vstack([seg, np.zeros((k * blk - len(seg), seg.shape[1]))])
+        ms[b0:b0 + k] = (seg.reshape(k, blk, -1) ** 2).mean(axis=1).max(axis=1)
     lvl = 10 * np.log10(np.maximum(ms, 1e-12)) + 3.01      # RMS sinusa -> szczyt
     over = lvl - thr_db
     slope = 1.0 / ratio - 1.0

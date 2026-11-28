@@ -134,6 +134,13 @@ class MainWindow(Adw.ApplicationWindow):
     def busy(self):
         return self.vocal.busy or self.album.busy
 
+    def doctor(self):
+        """Efekty → Mastering Doctor: kontekst bieżącej zakładki (Album – gotowe utwory, Wokal – nagrania)."""
+        if self.views.get_visible_child_name() == "album":
+            self.album.doctor()
+        else:
+            self.vocal.doctor()
+
     def toast(self, text):
         self.toasts.add_toast(Adw.Toast(title=text, timeout=4))
 
@@ -196,7 +203,8 @@ class MainWindow(Adw.ApplicationWindow):
                          ("copy", lambda: v.tl_action("copy")), ("paste", lambda: v.tl_action("paste")),
                          ("silence", lambda: v.tl_action("silence")),
                          ("fx-intro", v.scratch_intro_dialog), ("fx-dj", v.dj_booth),
-                         ("fx-patterns", v.scratch_dialog), ("fx-manual", v.manual_dialog), ("recent-clear", self._clear_recent)):
+                         ("fx-patterns", v.scratch_dialog), ("fx-manual", v.manual_dialog), ("recent-clear", self._clear_recent),
+                         ("doctor", self.doctor)):
             a = Gio.SimpleAction.new(name, None)
             a.connect("activate", lambda *_a, cb=cb: cb())
             self.add_action(a)
@@ -347,6 +355,7 @@ class MainWindow(Adw.ApplicationWindow):
             for k, img in self._preset_marks.items():
                 img.set_opacity(1.0 if k == self.vocal.album_preset else 0.0)
         submenu(fx, tr("fx_mastering"), "audio-speakers-symbolic", mrows, on_open=mark)
+        item(fx, tr("dr_title") + "…", "win.doctor", "dialog-information-symbolic", tr("dr_menu_d"))
         bar.append_submenu(tr("fx_menu"), fx)
         return bar
 

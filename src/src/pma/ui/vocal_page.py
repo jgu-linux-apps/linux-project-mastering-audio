@@ -884,6 +884,19 @@ class VocalPage(Gtk.Box):
             self.mixer.pause()
         DJWindow(self).present()
 
+    def doctor(self):
+        """Mastering Doctor dla wokali: diagnoza nagrania; „Po” = wokal po obróbce Smart (sucha ścieżka)."""
+        from .doctor_dialog import DoctorDialog
+        tracks = [t for t in self.tracks if not t.error]
+        if not tracks:
+            self.win.toast(tr("dr_no_vocals"))
+            return
+        sel = self.timeline.selected
+        sel = sel.parent if isinstance(sel, Clip) else sel
+        start = tracks.index(sel) if sel in tracks else 0
+        items = [dict(name=os.path.basename(t.path), path=t.path, after=t.raw[0] if t.raw else None) for t in tracks]
+        DoctorDialog(self.win, self.ex, items, "vocal", start).present()
+
     def manual_dialog(self):
         """Efekty → Mastering → Ręczny: suwaki dla ZAZNACZONEGO wokalu, z podglądem (jak efekty w Audacity)."""
         items, span = self._sel_tracks()

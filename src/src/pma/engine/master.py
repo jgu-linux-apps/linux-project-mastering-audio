@@ -39,12 +39,13 @@ PRESETS = {
                      ("high", 10000, 1.0, 0.7)],
         comp_thr=-14.0, comp_ratio=2.5, attack_ms=10, release_ms=120, saturation=0.3),
 }
-ORDER = ["off", "gentle", "warm", "modern", "punch"]
+ORDER = ["off", "gentle", "warm", "modern", "punch", "smart"]   # smart = per-song chain (album_smart.py)
 
 
 def process(x, fs, key, name=""):
-    """Zwraca (sygnał, redukcja kompresora w dB). key == 'off' -> bez zmian."""
-    p = PRESETS.get(key)
+    """Zwraca (sygnał, redukcja kompresora w dB). key == 'off' -> bez zmian.
+    key może być też gotowym MasterPreset (Smart Album: osobny łańcuch dla każdego utworu)."""
+    p = key if isinstance(key, MasterPreset) else PRESETS.get(key)
     if p is None:
         return x, 0.0
     l_in = dsp.integrated_lufs(x, fs)
@@ -56,6 +57,6 @@ def process(x, fs, key, name=""):
     y = dsp.saturate(y, p.saturation)
     y = (y * dsp.undb(l_in - dsp.integrated_lufs(y, fs))).astype(np.float32)
     eq = ", ".join(f"{f:g} Hz {g:+.1f}" for _k, f, g, _q in p.eq)
-    L.log(f"{name}: mastering '{key}': EQ [{eq}], kompresja {p.comp_ratio:g}:1 (redukcja do {gr:.1f} dB)",
+    L.log(f"{name}: mastering '{p.key}': EQ [{eq}], kompresja {p.comp_ratio:g}:1 (redukcja do {gr:.1f} dB)",
           tag="master")
     return y, gr

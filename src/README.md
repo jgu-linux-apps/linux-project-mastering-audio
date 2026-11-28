@@ -39,6 +39,15 @@ It is not another Audacity – just what you need. The interface is available in
    **AUTO-TUNE** detects the pitch every 10 ms and snaps it hard to the nearest semitone (A = 440 Hz) using its own
    TD-PSOLA engine – no extra libraries.
 
+   **Smart Vocal Processing** (automatic, every option except MANUAL and Sample): before processing, each recording is
+   analyzed – tonal balance, boom / mud / harshness / air, sibilance and where it sits, dynamics and crest, clipping,
+   an inverted channel, noise. The option's chain is then gently adapted to that recording: a higher low-cut (never
+   above the lowest sung note), up to three corrective EQ bands (max ±3 dB, only for clear deviations), de-esser
+   threshold and band, compressor threshold / ratio (less on an already squashed take), less saturation on clipped or
+   noisy takes, clipped peaks redrawn, audible **breaths** between phrases turned down (before and after the compressor, about −15 dB in total; not removed) and a
+   final peak guard (−1 dBTP). The option's own EQ stays, so its character is
+   kept; the analysis is deterministic and the original files are never touched. What was changed is in the log.
+
    With **MANUAL**, slider tiles appear under the tracks (2–4 per row depending on window width):
    **Tone (EQ)** – low cut, body 200 Hz, mud 350 Hz, presence 3.5 kHz, air 12 kHz; **Compression** – threshold, ratio,
    attack, release; **De-esser & saturation**; **Space** – reverb, pre-delay, echo and echo repeats. Changes are heard
@@ -222,8 +231,45 @@ Layout: `src/pma/engine/vocal.py` (vocal mastering, effects, auto-tune, merging)
 true peak, compressor, limiter), `src/pma/engine/export.py` (WAV/MP3/MP4), `src/pma/ui/` (GTK4/libadwaita, themes,
 live GStreamer mixer and A/B player), `tests/` (test track generators).
 
+## Smart Album Mastering
+
+In **Album → Mastering** choose **Smart (automatic)**. The whole album is analyzed together (tone in six zones –
+deep bass, bass, low-mids, mids, presence, air – plus dynamics), a common reference is found (the median of the
+songs, outliers left out; or the **Reference Track** if one is set) and **every song gets its own chain**: the
+light “Gentle” glue (or the style the Reference Track suggests) plus corrective EQ only in the zones where that song
+clearly sticks out – more than 1.5 dB and more than the album's usual spread, through most of the song – and only by
+half the difference (max ±2–2.5 dB). Compression changes only for a song far jumpier (a bit more glue) or already
+squashed (less compression, less saturation) than the rest. Songs that already fit get no tone correction, a
+bass-heavy *album* stays bass-heavy, a quiet intro stays quiet. Loudness is then matched by the chosen method and
+profile (CD / Streaming / Apple / Loud / custom) with the true-peak ceiling, as before. Each song row shows what Smart
+will do; the 20 s preview and A/B work per song; the originals are never changed. The report ends with a
+plain-language album summary: how consistent the tone and loudness are (before → after), dynamics, which songs got
+the most corrections, what was done to each song and its final LUFS / true peak / LRA, and what still stands out.
+
+## Mastering Doctor
+
+**Effects → Mastering Doctor…** (and *Check the songs* on the Album page) – one engine for both tabs:
+**Analyze** → a readable report → **Apply fixes** → listen **Before / After** (same loudness) → **Accept** or **Undo**.
+
+- **Album** – checks a finished song: tonal balance (bass, mud, harshness, air), sub-30 Hz rumble, dynamics (PLR, LRA),
+  digital clipping, true peak, stereo (inverted channel, out-of-phase bass, mono compatibility, L/R balance), DC
+  offset, loudness. Only real defects with a safe fix are corrected: DC, polarity, short clipped peaks, rumble (28 Hz,
+  zero-phase), bass below 120 Hz to mono, balance (max 1.5 dB), gentle EQ cuts (max 2 dB, half of the excess). A tonal
+  deviation must be outside a wide window of finished mixes **and** present in most of the song – one bright chorus is
+  arrangement, not a defect. Strong bass, compression, saturation and wide stereo are character: at most an
+  *info* line. Over-compression and poor mono compatibility are reported as warnings without automatic changes. A good
+  song gets **“no changes”**. Fixes go into a copy in the cache (level-matched); the original file is never touched,
+  the accepted copy is what gets normalized, and the choice is saved in the project.
+- **Vocals** – the same diagnosis for a vocal recording; *After* is the vocal processed by Smart Vocal Processing.
+- **Export** – the report after normalization ends with a Mastering Doctor quality check of every song.
+
 ## Version history
 
+- **0.25.0** – **Smart Album Mastering**: the album is analyzed as a whole and every song gets its own mastering chain (corrective EQ only where it sticks out from the album, compression only when its dynamics are far off), Reference Track support, per-song notes, plain-language album report.
+- **0.24.2** – breaths are much quieter: turned down before and again after the compressor (the compressor used to lift them almost to the singing level).
+- **0.24.1** – performance: opening a project with 10–20 vocals no longer freezes the computer – pitch detection, loudness, de-esser, compressor and reverb work in small chunks (render peak about 0.4 GB instead of ~3 GB per track, same sound), and the number of parallel renders follows free RAM.
+- **0.24.0** – **Mastering Doctor** (Effects menu + Album): analysis, report, safe one-click fixes in a copy, Before / After listening, Accept / Undo, quality check in the export report; Smart Vocal Processing turns down audible breaths between phrases (−9 dB). Fix: export always goes next to the original songs.
+- **0.23.0** – Smart Vocal Processing: every vocal option (except MANUAL / Sample) analyzes the recording and adapts its chain automatically (low-cut, corrective EQ, de-esser, compressor, saturation, clip repair, peak guard) within safe limits – no new sliders; MANUAL and older projects work as before.
 - **0.22.1** – compact Manual dialog: wide window, two columns of cards, one line per slider (name · slider · value), preview bar on top, Cancel / Apply in the header.
 - **0.22.0** – Effects → Mastering → Manual… opens a dialog for the selected vocal: all manual sliders, ▶ preview of the selected part (or 10 s from the cursor), Apply; settings are per track and saved in the project.
 - **0.21.4** – fix: Effects submenus no longer freeze the app; opening one closes the other, closing the menu closes both.

@@ -11,6 +11,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .. import i18n  # noqa: E402
+from ..engine import album_smart as AS  # noqa: E402
 from ..engine import analysis as AN  # noqa: E402
 from ..engine import jobs  # noqa: E402
 from ..engine import master as M  # noqa: E402
@@ -31,6 +32,9 @@ class ATrack:
         self.row = None
         self.spin = None
         self.ok_icon = None
+        self.fixed = None            # poprawiona kopia z Mastering Doctor (cache) – oryginał nietknięty
+        self.recipe = None
+        self.dr_icon = None
 
 
 class AlbumPage(Gtk.Box):
@@ -55,6 +59,8 @@ class AlbumPage(Gtk.Box):
         self.ref_path = None
         self._spectra = {}         # ścieżka -> średnie widmo utworu (do porównania z referencją)
         self._ref_tok = 0
+        self._sa = {}              # Smart Album: ścieżka (info.path) -> analiza utworu (album_smart.analyze_track)
+        self._sa_pending = set()
 
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
         self.stack.add_named(C.empty_page(tr("a_drop_title"), tr("a_drop_sub"), self.choose_files), "empty")
@@ -163,6 +169,7 @@ class AlbumPage(Gtk.Box):
         ng.add(self.manual_row)
         ng.add(self.mode_row)
         right.append(ng)
+        right.append(self._doctor_group())
         right.append(self._ref_group())
 
         o = Adw.PreferencesGroup(title=tr("output"))
@@ -388,6 +395,47 @@ class AlbumPage(Gtk.Box):
         g.add(box)
         return g
 
+    def _doctor_group(self):
+        g = Adw.PreferencesGroup(title=tr("dr_title"), description=tr("dr_album_sub"))
+        row = Adw.ActionRow(title=tr("dr_open"), subtitle=tr("dr_open_sub"), activatable=True)
+        row.add_prefix(Gtk.Image(icon_name="dialog-information-symbolic"))
+        b = Gtk.Button(label=tr("dr_analyze"), valign=Gtk.Align.CENTER)
+        b.add_css_class("suggested-action")
+        b.connect("clicked", lambda *_: self.doctor())
+        row.add_suffix(b)
+        row.connect("activated", lambda *_: self.doctor())
+        g.add(row)
+        return g
+
+    def doctor(self, start=0):
+        from .doctor_dialog import DoctorDialog
+        tracks = [t for t in self.tracks if t.info and not t.info.error]
+        if not tracks or self.busy:
+            self.win.toast(tr("dr_no_tracks"))
+            return
+        self.ab.stop()
+        items = [dict(name=os.path.basename(t.path), path=t.path, fixed=t.fixed, track=t) for t in tracks]
+        DoctorDialog(self.win, self.ex, items, "album", start, on_accept=self._doctor_accept).present()
+
+    def _doctor_accept(self, item, fixed, recipe):
+        """Akceptacja (fixed = plik) albo cofnięcie (None): utwór jest normalizowany z poprawionej kopii."""
+        t = item["track"]
+        if t not in self.tracks:
+            return
+        t.fixed, t.recipe = fixed, recipe
+        self._doctor_reanalyze(t)
+
+    def _doctor_reanalyze(self, t):
+        t.info = None
+        if t.spin:
+            t.spin.set_visible(True)
+            t.spin.set_spinning(True)
+        if t.dr_icon:
+            t.dr_icon.set_visible(bool(t.fixed))
+        self._update()
+        fut = self.ex.submit(N.analyze, t.fixed or t.path)
+        fut.add_done_callback(lambda f, t=t: GLib.idle_add(self._analyzed, t, f))
+
     def choose_reference(self):
         C.open_audio_dialog(self.win, lambda paths: paths and self.set_reference(paths[0]))
 
@@ -554,10 +602,12 @@ class AlbumPage(Gtk.Box):
             t.spin = Gtk.Spinner(spinning=t.info is None, visible=t.info is None, valign=Gtk.Align.CENTER)
             t.ok_icon = Gtk.Image(icon_name="emblem-ok-symbolic", visible=False)
             t.ok_icon.add_css_class("badge-ok")
+            t.dr_icon = Gtk.Image(icon_name="emblem-system-symbolic", visible=bool(t.fixed),
+                                  tooltip_text=tr("dr_badge"))
             rm = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=tr("remove"), valign=Gtk.Align.CENTER)
             rm.add_css_class("flat")
             rm.connect("clicked", lambda *_, t=t: self.remove(t))
-            for w in (t.spin, t.ok_icon, rm):
+            for w in (t.dr_icon, t.spin, t.ok_icon, rm):
                 row.add_suffix(w)
             t.row = row
             self.list.append(row)
@@ -568,11 +618,28 @@ class AlbumPage(Gtk.Box):
             t.info = fut.result()
         except Exception as e:  # noqa: BLE001
             t.info = N.NormInfo(t.path, error=str(e))
+        rec = getattr(self, "_doctor_pending", {}).pop(t.path, None)
+        if rec and not t.fixed and not t.info.error:          # projekt: odtwórz poprawki Doctora (z cache)
+            from ..engine import doctor as D
+            keys = []
+            fut2 = self.ex.submit(D.fix_path, t.path, rec, keys)
+            fut2.add_done_callback(lambda f, t=t, rec=rec: GLib.idle_add(self._doctor_restored, t, rec, f))
         if t.spin:
             t.spin.set_spinning(False)
             t.spin.set_visible(False)
         self._refresh_rows()
         self._update()
+        return False
+
+    def _doctor_restored(self, t, rec, fut):
+        try:
+            out = fut.result()[0]
+        except Exception as e:  # noqa: BLE001
+            L.log(f"doctor: {e}", "error", tag="doctor")
+            return False
+        if t in self.tracks:
+            t.fixed, t.recipe = out, rec
+            self._doctor_reanalyze(t)
         return False
 
     def _target(self):
@@ -597,7 +664,53 @@ class AlbumPage(Gtk.Box):
         return (self._target(), self._manual() if self._target() == "manual" else None, self._mode(), self._master(),
                 tuple(t.path for t in self.tracks))
 
+    # ================================================================ Smart Album Mastering
+    def _smart_kick(self):
+        """Analiza utworów do Smart Album (w tle, raz na plik) – tylko gdy wybrany jest mastering „Smart”."""
+        if self._master() != "smart":
+            return
+        for t in self.tracks:
+            i = t.info
+            if i and not i.error and i.path not in self._sa and i.path not in self._sa_pending:
+                self._sa_pending.add(i.path)
+                fut = self.ex.submit(AS.analyze_track, i.path)
+                fut.add_done_callback(lambda f, pth=i.path: GLib.idle_add(self._smart_done, pth, f))
+
+    def _smart_done(self, pth, fut):
+        self._sa_pending.discard(pth)
+        try:
+            self._sa[pth] = fut.result()
+        except Exception as e:  # noqa: BLE001
+            L.log(f"smart album: {e}", "error", tag="album")
+        self._refresh_rows()
+        return False
+
+    def _smart_base(self):
+        cmp_ = getattr(self, "_ref_cmp", None)
+        return cmp_["master"] if self.reference and cmp_ and cmp_.get("master") in M.PRESETS else None
+
+    def _smart_plan(self, analyses=None):
+        """(plan, target, analizy) albo None, gdy analiza jeszcze trwa."""
+        infos = self._infos()
+        if analyses is None:
+            if not infos or any(i.path not in self._sa for i in infos):
+                return None
+            analyses = [self._sa[i.path] for i in infos]
+        plan, target = AS.plan_album(analyses, self.reference, self._smart_base())
+        return plan, target, analyses
+
+    @staticmethod
+    def _smart_note(notes):
+        if not notes:
+            return tr("sa_row_fits")
+        parts = []
+        for kind, k, g, _d in notes:
+            parts.append(f"{tr('sa_z_' + k)} {g:+.1f} dB" if kind == "eq" else tr("sa_row_" + kind))
+        return " · ".join(parts)
+
     def _refresh_rows(self):
+        self._smart_kick()
+        sp = self._smart_plan() if self._master() == "smart" else None
         infos = [t.info for t in self.tracks if t.info and not t.info.error]
         pl = N.plan(infos, self._target(), self._mode(), self._manual()) if infos and all(t.info for t in self.tracks) else {}
         for t in self.tracks:
@@ -614,6 +727,9 @@ class AlbumPage(Gtk.Box):
                     kind, val = pl[t.path]
                     db = val if kind == "gain" else val - (i.loud if kind == "loud" else i.lufs)
                     s += tr("change", db=db)
+                if self._master() == "smart":
+                    s += "\n" + ("Smart: " + C.esc(self._smart_note(sp[0][i.path][1])) if sp and i.path in sp[0]
+                                 else tr("sa_row_wait"))
                 t.row.set_subtitle(s)
         ceil = N.ceiling(self._target(), self._manual())
         self.target_row.set_subtitle(tr("tdesc_" + self._target()) + " · " +
@@ -699,7 +815,8 @@ class AlbumPage(Gtk.Box):
         infos = self._infos()
         if not infos:
             return
-        out_dir = os.path.join(os.path.dirname(infos[0].path), "normalized")
+        first = next((t.path for t in self.tracks if t.info is infos[0]), infos[0].path)   # oryginał, nie kopia Doctora
+        out_dir = os.path.join(os.path.dirname(first), "normalized")
         meta = dict(artist=self.artist_row.get_text().strip(), album=self.album_row.get_text().strip())
         wavq = "cd" if self.wavq_row.get_selected() == 0 else "hires"
         target, mode, cover, mkey, manual = self._target(), self._mode(), self.cover, self._master(), self._manual()
@@ -720,9 +837,22 @@ class AlbumPage(Gtk.Box):
 
         def work():
             try:
+                sp = None
+                mk = mkey
+                if mkey == "smart":                    # analiza całego albumu (brakujące utwory) -> łańcuch dla każdego
+                    GLib.idle_add(self.status.set_text, tr("sa_busy"))
+                    have = dict(self._sa)
+                    futs = {i.path: self.ex.submit(AS.analyze_track, i.path) for i in infos if i.path not in have}
+                    for pth, f in futs.items():
+                        have[pth] = f.result()
+                    sp = self._smart_plan([have[i.path] for i in infos])
+                    mk = {pth: pr for pth, (pr, _n) in sp[0].items()}
                 res = jobs.normalize_album(self.ex, infos, target, mode, out_dir, formats, wavq, cover, meta, prog,
-                                           master_key=mkey, manual=manual)
+                                           master_key=mk, manual=manual)
                 text = jobs.report_text(res, tr, target, mode, mkey, manual)
+                if sp:
+                    text += "\n" + AS.report(res, sp[2], sp[0], sp[1], tr)
+                text += "\n\n" + self._doctor_export_check(infos)
                 if one:
                     GLib.idle_add(self.status.set_text, tr("one_file_busy"))
                     img = self.ex.submit(jobs.album_single_file, res, out_dir, gap, xfade, wavq, meta,
@@ -738,6 +868,28 @@ class AlbumPage(Gtk.Box):
                 traceback.print_exc()
                 GLib.idle_add(self._done, out_dir, None, None, str(e))
         threading.Thread(target=work, daemon=True).start()
+
+    def _doctor_export_check(self, infos):
+        """Kontrola jakości przy eksporcie (wątek roboczy): Mastering Doctor na materiale, który idzie do normalizacji."""
+        from ..engine import doctor as D
+        futs = [(i, self.ex.submit(D.check_path, i.path, "album")) for i in infos]
+        lines = [tr("dr_export_head")]
+        for i, fut in futs:
+            try:
+                _m, f, _r = fut.result()
+            except Exception as e:  # noqa: BLE001
+                lines.append(f"  {os.path.basename(i.path)}: {e}")
+                continue
+            if i.path.startswith(D.CACHE):          # kopia już poprawiona – reszta to świadomie ograniczona korekta
+                f = [d for d in f if d["sev"] != "fix"]
+            bad = [d for d in f if d["sev"] in ("fix", "warn")]
+            name = os.path.basename(i.path)
+            if not bad:
+                lines.append(f"  ✓ {name}: {tr('dr_export_ok')}")
+            for d in bad:
+                lines.append(f"  {'!' if d['sev'] == 'warn' else '→'} {name}: {tr('drk_' + d['key'])} {d['value']}"
+                             f" – {tr('dr_' + d['why'])}")
+        return "\n".join(lines)
 
     def _progress(self, path, done, total):
         self.progress.set_fraction(done / total)
@@ -1006,12 +1158,18 @@ class AlbumPage(Gtk.Box):
         gain = val if kind == "gain" else val - (t.info.loud if kind == "loud" else t.info.lufs)
         ceil = N.ceiling(self._target(), self._manual())
         mkey, key = self._master(), self._key()
+        if mkey == "smart":
+            sp = self._smart_plan()
+            if not sp:
+                self.win.toast(tr("sa_wait"))
+                return
+            mkey = sp[0][t.info.path][0]
         self.ab.stop()
         self.pv_btn.set_sensitive(False)
         self.pv_spin.set_visible(True)
         self.pv_spin.set_spinning(True)
         self.pv_row.set_subtitle(tr("pv_busy"))
-        fut = self.ex.submit(jobs.preview_excerpt, t.path, mkey, gain, ceil)
+        fut = self.ex.submit(jobs.preview_excerpt, t.info.path, mkey, gain, ceil)
         fut.add_done_callback(lambda f: GLib.idle_add(self._preview_done, t, mkey, key, f))
 
     def _preview_done(self, t, mkey, key, fut):
@@ -1027,7 +1185,7 @@ class AlbumPage(Gtk.Box):
             return False
         target = self.target_row.get_model().get_string(self.target_row.get_selected())
         self.ab_group.set_visible(True)
-        self.ab_group.set_description(tr("pv_desc", name=os.path.basename(t.path), preset=tr("mp_" + mkey),
+        self.ab_group.set_description(tr("pv_desc", name=os.path.basename(t.path), preset=tr("mp_" + (mkey if isinstance(mkey, str) else "smart")),
                                          target=target))
         self._ab_key = key
         self._ab_open_base(r["a"], r["b"], r["a_lufs"], r["b_lufs"])
@@ -1054,7 +1212,8 @@ class AlbumPage(Gtk.Box):
                     formats=[k for k, c in self.fmt.items() if c.get_active()],
                     artist=self.artist_row.get_text(), album=self.album_row.get_text(), cover=self.cover,
                     one_file=self.one_file_row.get_active(), gap=self.gap_row.get_value(),
-                    xfade=self.xfade_row.get_value(), reference=self.ref_path, codec=self._ab_codec())
+                    xfade=self.xfade_row.get_value(), reference=self.ref_path, codec=self._ab_codec(),
+                    doctor={t.path: t.recipe for t in self.tracks if t.fixed and t.recipe})
 
     def set_state(self, d, missing):
         if self.busy:
@@ -1083,6 +1242,7 @@ class AlbumPage(Gtk.Box):
         self.codec_dd.set_selected(AN.CODEC_ORDER.index(codec) + 1 if codec in AN.CODEC_ORDER else 0)
         paths = [p for p in d.get("tracks", []) if os.path.exists(p)]
         missing += [p for p in d.get("tracks", []) if not os.path.exists(p)]
+        self._doctor_pending = {p: r for p, r in (d.get("doctor") or {}).items() if p in paths}
         if paths:
             self.add_files(paths)
         ref = d.get("reference")

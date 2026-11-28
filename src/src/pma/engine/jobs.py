@@ -9,8 +9,23 @@ from .. import log as L
 from ..i18n import count
 
 
+MB_PER_WORKER = 1200      # zapas na jeden render długiego wokalu (szczyt ok. 0,4–0,6 GB + numpy/scipy)
+
+
+def _avail_mb():
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) // 1024
+    except OSError:
+        pass
+    return 8192
+
+
 def workers():
-    return max(1, min(4, (os.cpu_count() or 2) - 1))
+    """Procesy robocze: max 4, nie więcej niż rdzenie − 1 i niż pozwala wolna pamięć (bez swapowania przy 20 ścieżkach)."""
+    return max(1, min(4, (os.cpu_count() or 2) - 1, _avail_mb() // MB_PER_WORKER))
 
 
 def pool():
@@ -41,10 +56,11 @@ def normalize_album(ex, infos, target, mode, out_dir, formats, wav_quality, cove
     pl = N.plan(ok, target, mode, manual)
     ceil = N.ceiling(target, manual)
     L.log(f"normalizacja: {count(len(ok), 'song', 'pl')}, cel {N.target_value(target, manual):+.1f} LUFS, tryb {mode}, "
-          f"pułap {ceil:.1f} dBTP, mastering {master_key}", tag="album")
+          f"pułap {ceil:.1f} dBTP, mastering {'smart' if isinstance(master_key, dict) else master_key}", tag="album")
+    mk = (lambda i: master_key.get(i.path, "off")) if isinstance(master_key, dict) else (lambda i: master_key)
     results = [None] * len(ok)
     futs = [ex.submit(N._job, n, i.path, *pl[i.path], out_dir, tuple(formats), wav_quality, cover, meta,
-                      len(ok), clean_title(i.path), master_key, ceil) for n, i in enumerate(ok)]
+                      len(ok), clean_title(i.path), mk(i), ceil) for n, i in enumerate(ok)]
     done = 0
     for f in as_completed(futs):
         idx, st, files = f.result()
@@ -130,7 +146,7 @@ def preview_excerpt(path, master_key, gain_db, ceil, seconds=20.0):
     from . import dsp, master
     from .common import atomic_write
     from .common import load
-    key = hashlib.sha1(f"{path}|{os.path.getmtime(path)}|{master_key}|{gain_db:.2f}|{ceil}|{seconds}|v1"
+    key = hashlib.sha1(f"{path}|{os.path.getmtime(path)}|{master_key!r}|{gain_db:.2f}|{ceil}|{seconds}|v1"
                        .encode()).hexdigest()[:16]
     os.makedirs(PREVIEW_DIR, exist_ok=True)
     pa, pb = (os.path.join(PREVIEW_DIR, f"{key}_{s}.wav") for s in ("a", "b"))
@@ -151,7 +167,7 @@ def preview_excerpt(path, master_key, gain_db, ceil, seconds=20.0):
             y, _ = N._protect(y, fs, ceil)
         atomic_write(pa, seg, fs, "FLOAT")
         atomic_write(pb, y, fs, "FLOAT")
-    L.log(f"próbka {os.path.basename(path)}: {start / fs:.0f}–{(start + n) / fs:.0f} s, mastering {master_key}, "
+    L.log(f"próbka {os.path.basename(path)}: {start / fs:.0f}–{(start + n) / fs:.0f} s, mastering {getattr(master_key, 'key', master_key)}, "
           f"wzmocnienie {gain_db:+.1f} dB", tag="preview")
     yb, _ = sf.read(pb, dtype="float32", always_2d=True)
     return dict(a=pa, b=pb, a_lufs=dsp.integrated_lufs(seg, fs), b_lufs=dsp.integrated_lufs(yb, fs),

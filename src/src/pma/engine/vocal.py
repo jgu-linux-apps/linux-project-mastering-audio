@@ -13,6 +13,7 @@ import soundfile as sf
 from scipy import signal
 
 from . import dsp
+from . import smart as SM
 from .common import atomic_write
 from .. import log as L
 from ..i18n import count
@@ -38,6 +39,7 @@ class VocalPreset:
     delay: dict = field(default_factory=dict)    # time_ms, feedback, pingpong, mix
     fx_default: int = 20      # domyślna pozycja suwaka pogłosu/echa (0–100)
     tune: float = 0.0         # korekcja wysokości (auto-tune): 0 = wył., 1 = twarda (efekt „robota”)
+    deess_f0: float = 5500.0  # dolna granica pasma de-essera (Smart przesuwa ją tam, gdzie są głoski „s”)
 
 
 PRESETS = {
@@ -143,14 +145,25 @@ def fx_gain(fx):
 # ----------------------------------------------------------------- przetwarzanie
 def deesser(x, fs, thr_db, ratio=4.0, f0=5500):
     """Dynamiczne przyciszanie syczących głosek (s, sz, cz) w paśmie > f0."""
+    x = np.asarray(x, dtype=np.float32)
     sos = signal.butter(2, f0, "highpass", fs=fs, output="sos")
-    hb = signal.sosfilt(sos, x, axis=0)
+    hb = signal.sosfilt(sos, x, axis=0).astype(np.float32, copy=False)
     blk = max(16, int(fs * 0.003))
     n = len(x)
     nb = (n + blk - 1) // blk
-    pad = lambda a: np.concatenate([a, np.zeros((nb * blk - n, a.shape[1]))])  # noqa: E731
-    e_hb = 10 * np.log10((pad(hb) ** 2).reshape(nb, blk, -1).mean(axis=(1, 2)) + 1e-12)
-    e_all = 10 * np.log10((pad(x) ** 2).reshape(nb, blk, -1).mean(axis=(1, 2)) + 1e-12)
+
+    def energy(a):                                   # średnia moc bloków, w paczkach (pamięć)
+        out = np.empty(nb)
+        step = 1 << 14
+        for b0 in range(0, nb, step):
+            seg = np.asarray(a[b0 * blk:min(n, (b0 + step) * blk)], dtype=np.float64)
+            k = (len(seg) + blk - 1) // blk
+            if len(seg) < k * blk:
+                seg = np.vstack([seg, np.zeros((k * blk - len(seg), seg.shape[1]))])
+            out[b0:b0 + k] = (seg.reshape(k, blk, -1) ** 2).mean(axis=(1, 2))
+        return 10 * np.log10(out + 1e-12)
+    e_hb = energy(hb)
+    e_all = energy(x)
     rel = e_hb - e_all
     base = np.median(rel[e_all > e_all.max() - 40]) if np.any(e_all > e_all.max() - 40) else 0.0
     over = rel - (base + thr_db)
@@ -162,31 +175,37 @@ def deesser(x, fs, thr_db, ratio=4.0, f0=5500):
     for i, v in enumerate(gr.tolist()):
         g = aa * g + (1 - aa) * v if v < g else ar * g + (1 - ar) * v
         sm[i] = g
-    gs = 10 ** (np.interp(np.arange(n), np.arange(nb) * blk + blk / 2, sm) / 20)
-    return (x - hb + hb * gs[:, None]).astype(np.float32)
+    gs = (10 ** (np.interp(np.arange(n), np.arange(nb) * blk + blk / 2, sm) / 20)).astype(np.float32)
+    return (x + hb * (gs[:, None] - 1)).astype(np.float32)
 
 
 # ----------------------------------------------------------------- auto-tune
-def detect_pitch(m, fs, hop_s=0.01, fmin=70.0, fmax=1000.0, frame=2048, thr=0.45):
-    """Wysokość (Hz) co hop_s s z autokorelacji; 0 = bezdźwięczne / cisza. m – sygnał mono."""
+def detect_pitch(m, fs, hop_s=0.01, fmin=70.0, fmax=1000.0, frame=2048, thr=0.45, block=256):
+    """Wysokość (Hz) co hop_s s z autokorelacji; 0 = bezdźwięczne / cisza. m – sygnał mono.
+    Liczone w paczkach po `block` ramek (float32) – pamięć stała (~kilkanaście MB) niezależnie od długości."""
+    m = np.asarray(m, dtype=np.float32)
     hop = int(fs * hop_s)
     n = max(1, (len(m) - frame) // hop + 1)
-    idx = np.arange(frame)[None, :] + hop * np.arange(n)[:, None]
-    fr = m[np.minimum(idx, len(m) - 1)] * np.hanning(frame)[None, :]
-    spec = np.fft.rfft(fr, 2 * frame, axis=1)
-    ac = np.fft.irfft(np.abs(spec) ** 2, axis=1)[:, :frame]
     lo, hi = int(fs / fmax), min(frame - 2, int(fs / fmin))
-    seg = ac[:, lo:hi]
-    lag = np.argmax(seg, axis=1) + lo
-    r0 = np.maximum(ac[:, 0], 1e-12)
-    peak = ac[np.arange(n), lag] / r0
-    # dokładniej: interpolacja paraboliczna wokół szczytu
-    a, b, c = ac[np.arange(n), lag - 1], ac[np.arange(n), lag], ac[np.arange(n), np.minimum(lag + 1, frame - 1)]
-    den = a - 2 * b + c
-    with np.errstate(invalid="ignore", divide="ignore"):
-        shift = np.where(np.abs(den) > 1e-12, 0.5 * (a - c) / den, 0.0)
-    f0 = fs / (lag + shift)
-    rms = np.sqrt((fr ** 2).mean(axis=1))
+    win = np.hanning(frame).astype(np.float32)
+    f0 = np.zeros(n)
+    peak = np.zeros(n)
+    rms = np.zeros(n)
+    base = np.arange(frame)[None, :]
+    for s0 in range(0, n, block):
+        k = np.arange(s0, min(n, s0 + block))
+        fr = m[np.minimum(base + hop * k[:, None], len(m) - 1)] * win[None, :]
+        ac = np.fft.irfft(np.abs(np.fft.rfft(fr, 2 * frame, axis=1)) ** 2, axis=1)[:, :frame]
+        r = np.arange(len(k))
+        lag = np.argmax(ac[:, lo:hi], axis=1) + lo
+        peak[k] = ac[r, lag] / np.maximum(ac[:, 0], 1e-12)
+        # dokładniej: interpolacja paraboliczna wokół szczytu
+        a, b, c = ac[r, lag - 1], ac[r, lag], ac[r, np.minimum(lag + 1, frame - 1)]
+        den = a - 2 * b + c
+        with np.errstate(invalid="ignore", divide="ignore"):
+            shift = np.where(np.abs(den) > 1e-12, 0.5 * (a - c) / den, 0.0)
+        f0[k] = fs / (lag + shift)
+        rms[k] = np.sqrt((fr.astype(np.float64) ** 2).mean(axis=1))
     loud = rms > rms.max() * 10 ** (-40 / 20) if rms.size else rms
     return np.where((peak > thr) & loud, f0, 0.0), hop
 
@@ -301,14 +320,16 @@ def render_wet(dry, fs, p, name=""):
     """Ścieżka efektu (pogłos + echo), znormalizowana do głośności suchej ścieżki."""
     if not p.reverb and not p.delay:
         return np.zeros_like(dry)
-    send = signal.sosfilt(signal.butter(2, [180, 9000], "bandpass", fs=fs, output="sos"), dry, axis=0)
-    wet = np.zeros((len(dry), 2))
+    send = signal.sosfilt(signal.butter(2, [180, 9000], "bandpass", fs=fs, output="sos"),
+                          np.asarray(dry, dtype=np.float32), axis=0).astype(np.float32)
+    wet = np.zeros((len(dry), 2), dtype=np.float32)
     if p.reverb:
         L.log(f"{name}: pogłos {p.reverb['size_s']:g} s, predelay {p.reverb['predelay_ms']:g} ms", tag="fx")
         ir = _reverb_ir(fs, p.reverb["size_s"], p.reverb["predelay_ms"], p.reverb["damp_hz"])
         m = send.mean(axis=1)
+        ir = ir.astype(np.float32)
         for c in range(2):
-            wet[:, c] += p.reverb["mix"] * signal.oaconvolve(m, ir[:, c])[:len(dry)]
+            wet[:, c] += p.reverb["mix"] * signal.oaconvolve(m, ir[:, c])[:len(dry)].astype(np.float32)
     if p.delay:
         L.log(f"{name}: echo {p.delay['time_ms']:g} ms, feedback {p.delay['feedback']:.2f}"
               f"{', ping-pong' if p.delay['pingpong'] else ''}", tag="fx")
@@ -319,12 +340,20 @@ def render_wet(dry, fs, p, name=""):
     return wet.astype(np.float32)
 
 
-def process_dry(x, fs, p, name=""):
+def process_dry(x, fs, p, name="", smart=True):
     if p.key == "sample":                                  # bez obróbki: tylko poziom jak pozostałe ścieżki
         x = x.astype(np.float32)
         lv = dsp.integrated_lufs(x, fs)
         L.log(f"{name}: sample bez obróbki ({lv:.1f} LUFS)", tag="vocal")
         return (x * dsp.undb(DRY_LUFS - lv)).astype(np.float32) if lv > -69 else x
+    bmask = None
+    if smart and p.key not in SM.SKIP:
+        a = SM.analyze_vocal(x, fs)
+        L.log(f"{name}: smart – {SM.summary(a)}", tag="smart")
+        x = SM.repair(x, fs, a, name)
+        x, _nb, bmask = SM.breaths(x, fs, name)
+        p, notes = SM.adapt(p, a)
+        L.log(f"{name}: smart – {', '.join(notes) if notes else 'no corrections needed'}", tag="smart")
     x = dsp.apply_sos(x.astype(np.float32), [dsp.highpass(fs, p.hp, 2)])
     if p.tune > 0:
         x, voiced = autotune(x, fs, p.tune)
@@ -335,14 +364,18 @@ def process_dry(x, fs, p, name=""):
     l0 = dsp.integrated_lufs(x, fs)
     if l0 > -69:
         x = (x * dsp.undb(WORK_LUFS - l0)).astype(np.float32)
-    x = deesser(x, fs, p.deess)
+    x = deesser(x, fs, p.deess, f0=p.deess_f0)
     x, gr = dsp.compressor(x, fs, p.comp_thr, p.comp_ratio, p.attack_ms, p.release_ms, knee_db=6.0)
     L.log(f"{name}: de-esser, kompresja {p.comp_ratio:g}:1 (redukcja do {gr:.1f} dB)", tag="vocal")
-    x = deesser(x, fs, p.deess + 2.0)        # drugi, lżejszy przebieg po kompresji
+    x = deesser(x, fs, p.deess + 2.0, f0=p.deess_f0)        # drugi, lżejszy przebieg po kompresji
     x = dsp.saturate(x, p.saturation)
+    if bmask is not None:
+        x = SM.breaths_post(x, bmask)
     l1 = dsp.integrated_lufs(x, fs)
     if l1 > -69:
         x = (x * dsp.undb(DRY_LUFS - l1)).astype(np.float32)
+    if smart and p.key not in SM.SKIP:
+        x = SM.safety(x, fs, name)
     return x
 
 
@@ -363,7 +396,8 @@ def render_track(path, preset_key, fs_target, manual=None):
     """Renderuje (z cache) suchą i mokrą wersję ścieżki. Zwraca (dry.wav, wet.wav, sekundy).
     preset_key == 'manual' -> ustawienia z suwaków (słownik `manual`, wchodzi do klucza cache)."""
     extra = json.dumps({**MANUAL_DEFAULT, **(manual or {})}, sort_keys=True) if preset_key == "manual" else ""
-    key = hashlib.sha1(f"{path}|{os.path.getmtime(path)}|{preset_key}|{fs_target}|{extra}|v1".encode()).hexdigest()[:16]
+    smart_tag = "" if preset_key in SM.SKIP else f"|smart{SM.VERSION}"   # Manual/Sample: stary klucz cache
+    key = hashlib.sha1(f"{path}|{os.path.getmtime(path)}|{preset_key}|{fs_target}|{extra}|v1{smart_tag}".encode()).hexdigest()[:16]
     d = os.path.join(CACHE, key)
     dry_p, wet_p = os.path.join(d, "dry.wav"), os.path.join(d, "wet.wav")
     name = os.path.basename(path)
