@@ -9,6 +9,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
+import numpy as np  # noqa: E402
 import soundfile as sf  # noqa: E402
 
 from ..engine import scratch as SC  # noqa: E402
@@ -372,6 +373,8 @@ class VocalPage(Gtk.Box):
         add("paste", lambda: self.tl_action("paste"), bool(self.clipboard))
         add("silence", lambda: self.tl_action("silence"), has_sel)
         add("scratch", self.scratch_dialog)
+        add("dj", self.dj_booth)
+        add("intro", self.scratch_intro_dialog)
         add("delete", lambda: self.tl_action("delete") if self.timeline.selection else self._ctx_delete(obj),
             obj is not self.backing)
         add("delete_bk", lambda: self.set_backing(None), obj is self.backing)
@@ -381,7 +384,9 @@ class VocalPage(Gtk.Box):
             edit.append(tr(key), "tl." + act)
         menu.append_section(None, edit)
         sc = Gio.Menu()
-        sc.append(tr("sc_btn") + "…", "tl.scratch")
+        sc.append(tr("dj_title") + "…", "tl.dj")
+        sc.append(tr("si_title") + "…", "tl.intro")
+        sc.append(tr("dj_presets") + "…", "tl.scratch")
         menu.append_section(None, sc)
         rm = Gio.Menu()
         if obj is self.backing:
@@ -455,7 +460,21 @@ class VocalPage(Gtk.Box):
                                ("edit-undo-symbolic", "tl_undo", "undo")):
             bar.append(btn(icon, tr(key + "_tip"), lambda act=act: self.tl_action(act), tr(key)))
         bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
-        bar.append(btn("media-playlist-shuffle-symbolic", tr("sc_tip"), lambda: self.scratch_dialog(), tr("sc_btn")))
+        fx = Gio.SimpleActionGroup()                      # „Efekty” – skrecze (miejsce na kolejne efekty)
+        for name, cb in (("dj", self.dj_booth), ("intro", self.scratch_intro_dialog), ("patterns", self.scratch_dialog)):
+            a = Gio.SimpleAction.new(name, None)
+            a.connect("activate", lambda *_a, cb=cb: cb())
+            fx.add_action(a)
+        bar.insert_action_group("fx", fx)
+        fxm = Gio.Menu()
+        scm = Gio.Menu()
+        scm.append(tr("si_title") + "…", "fx.intro")
+        scm.append(tr("dj_title") + "…", "fx.dj")
+        scm.append(tr("dj_presets") + "…", "fx.patterns")
+        fxm.append_submenu(tr("fx_scratches"), scm)
+        fxb = Gtk.MenuButton(menu_model=fxm, tooltip_text=tr("fx_menu_tip"))
+        fxb.set_child(self._icon_label("media-playlist-shuffle-symbolic", tr("fx_menu")))
+        bar.append(fxb)
         bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
         hs = Gtk.Box()
         hs.add_css_class("linked")
@@ -842,6 +861,165 @@ class VocalPage(Gtk.Box):
             self._render(c)
         self._tl_refresh()
         self._remix()
+
+    def dj_booth(self):
+        """Live DJ booth: two decks (beat / acapella), scratch with the mouse, record into a new track."""
+        from .dj_page import DJWindow
+        if getattr(self.mixer, "playing", False):
+            self.mixer.pause()
+        DJWindow(self).present()
+
+    def scratch_intro_dialog(self):
+        """Selected vocal track -> realistic DJ scratch of its first word at the start, rest of the vocal kept."""
+        from ..engine import dj as DJ
+        items, span = self._sel_tracks()                   # selection (track or clip) first, else the clicked clip/track
+        t = region = None
+        if items:                                          # the object you actually HEAR there (track or pasted clip)
+            region = span
+            t = max((o for o, _a, _b in items), key=lambda o: self._loudness_in(o, span))
+        else:
+            t = self.timeline.selected
+            if isinstance(t, Clip):
+                region = self._clip_span(t)
+            elif t not in self.tracks:
+                t = None
+        if t is None:
+            self.win.toast(tr("si_need_track"))
+            return
+        targets = [o for o, _a, _b in items] or [t]
+        d = Adw.AlertDialog(heading=tr("si_title"), body=tr("si_body", name=os.path.basename(t.path)))
+        grp = Adw.PreferencesGroup()
+        places = ["drop", "replace", "before"]
+        place = Adw.ComboRow(title=tr("si_place"), model=Gtk.StringList.new([tr("si_place_" + p) for p in places]))
+        bars_opts = [1, 2, 4, 8]
+        bars = Adw.ComboRow(title=tr("si_bars"), model=Gtk.StringList.new([tr("si_bars_" + str(b)) for b in bars_opts]))
+        bars.set_selected(1)
+        modes = DJ.AUTO_MODES
+        tech = Adw.ComboRow(title=tr("si_tech"), model=Gtk.StringList.new([tr("dj_t_" + m) for m in modes]))
+        reach = Adw.SpinRow.new_with_range(0.1, 0.8, 0.05)
+        reach.set_title(tr("dj_reach"))
+        reach.set_subtitle(tr("si_reach_sub"))
+        reach.set_value(0.35)
+        for r in (place, bars, tech, reach):
+            grp.add(r)
+
+        def sync_place(*_):
+            drop = places[place.get_selected()] == "drop"
+            bars.set_sensitive(not drop)
+            bars.set_subtitle(tr("si_bars_drop") if drop else "")
+        place.connect("notify::selected", sync_place)
+        sync_place()
+        prev_row = Adw.ActionRow(title=tr("si_preview"), subtitle=tr("si_preview_sub"))
+        prev_btn = Gtk.Button(icon_name="media-playback-start-symbolic", valign=Gtk.Align.CENTER,
+                              css_classes=["circular", "suggested-action"], tooltip_text=tr("si_preview"))
+        prev_row.add_suffix(prev_btn)
+        grp.add(prev_row)
+        d.set_extra_child(grp)
+        player = {"p": None}
+        from gi.repository import Gst
+
+        def stop_preview():
+            if player["p"] is not None:
+                player["p"].set_state(Gst.State.NULL)
+                player["p"] = None
+                prev_btn.set_icon_name("media-playback-start-symbolic")
+
+        def job_args(preview):
+            b = self.backing
+            src, off = self._intro_source(t, region)
+            return (src, off, b.path if b else None, (b.offset_ms / 1000) if b else 0.0,
+                    bars_opts[bars.get_selected()], modes[tech.get_selected()], places[place.get_selected()],
+                    reach.get_value(), SC.OUT_DIR, region, preview)
+
+        def preview(*_):
+            if player["p"] is not None:
+                return stop_preview()
+            prev_row.set_subtitle(tr("si_working"))
+            prev_btn.set_sensitive(False)
+
+            def got(f):
+                prev_btn.set_sensitive(True)
+                try:
+                    path = f.result()[0]
+                except Exception as e:  # noqa: BLE001
+                    prev_row.set_subtitle(tr("si_silent") if "silent" in str(e) else str(e))
+                    return False
+                prev_row.set_subtitle(tr("si_preview_sub"))
+                pb = Gst.ElementFactory.make("playbin", None)
+                pb.set_property("uri", Gio.File.new_for_path(path).get_uri())
+                bus = pb.get_bus()
+                bus.add_signal_watch()
+                bus.connect("message::eos", lambda *_: stop_preview())
+                pb.set_state(Gst.State.PLAYING)
+                player["p"] = pb
+                prev_btn.set_icon_name("media-playback-stop-symbolic")
+                return False
+            self.ex.submit(DJ.intro_job, *job_args(True)).add_done_callback(lambda f: GLib.idle_add(got, f))
+        prev_btn.connect("clicked", preview)
+        d.add_response("cancel", tr("cancel"))
+        d.add_response("ok", tr("si_apply"))
+        d.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+
+        def resp(_d, r):
+            stop_preview()
+            if r != "ok":
+                return
+            args = job_args(False)
+            off = args[1]
+            self.win.toast(tr("si_working"))
+            fut = self.ex.submit(DJ.intro_job, *args)
+            want = places[place.get_selected()]
+            fut.add_done_callback(lambda f: GLib.idle_add(self._intro_ready, f, t, want, off, targets))
+        d.connect("response", resp)
+        d.present(self.win)
+
+    @staticmethod
+    def _loudness_in(o, span):
+        """RMS of the mixer file (timeline-aligned, edits applied) inside span – 0 if not rendered."""
+        try:
+            info = sf.info(o.dry)
+            a, b = int(span[0] * info.samplerate), int(span[1] * info.samplerate)
+            x, _ = sf.read(o.dry, start=a, stop=max(a + 1, b), dtype="float32", always_2d=True)
+            return float(np.sqrt(np.mean(x ** 2))) if len(x) else 0.0
+        except Exception:  # noqa: BLE001
+            return 0.0
+
+    def _intro_source(self, o, region):
+        """What you hear: the mixer file (timeline time, offset 0) when it has sound there,
+        else the original recording (file time + offset)."""
+        if o.dry and os.path.exists(o.dry) and (region is None or self._loudness_in(o, region) > 1e-4):
+            return o.dry, 0.0
+        return o.path, o.offset_ms / 1000
+
+    def _intro_ready(self, fut, track, want="replace", src_off=0.0, targets=None):
+        try:
+            path, at, silence, bpm = fut.result()
+        except Exception as e:  # noqa: BLE001
+            self.win.toast(tr("si_silent") if "silent" in str(e) else str(e))
+            return False
+        if silence:                     # job time -> timeline -> each track's/clip's own time (all in the selection)
+            a_, b_ = silence[0] + src_off, silence[1] + src_off
+            self._edit_many([(o, ["silence", max(0.0, a_ - o.offset_ms / 1000), max(0.0, b_ - o.offset_ms / 1000)])
+                             for o in (targets or [track])])
+        self.add_dj_take(path, at)
+        msg = tr("si_done", at=C.fmt_dur(at), bpm=f"{bpm:.1f}")
+        self.win.toast(tr("si_fallback") + " " + msg if (silence and want == "before") else msg)
+        return False
+
+    def add_dj_take(self, path, at=0.0):
+        """Recorded DJ take -> new Sample track at 0:00 (beat and acapella are already inside)."""
+        if len(self.tracks) >= MAX_TRACKS:
+            self.win.toast(f"Max {count(MAX_TRACKS, 'stem')}")
+            return
+        if self.fs is None:
+            self.fs = 48000
+        t = VTrack(path, "sample")
+        t.offset_ms = round(at * 1000)
+        self.tracks.append(t)
+        self._push_undo(("track_add", t, None))
+        self._rebuild()
+        self._render(t)
+        self._update()
 
     def _preset_ready(self, fut, at, kind):
         try:

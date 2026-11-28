@@ -1041,3 +1041,177 @@ def num(value, spec=".1f"):
 def tr(key, **kw):
     s = S[LANG].get(key) or S["en"].get(key) or key
     return _FMT.format(s, **kw) if kw else s
+
+
+S["pl"].update({
+    'dj_title': 'Pulpit DJ',
+    'dj_tip': 'Pulpit DJ: dwa decki, crossfader, skreczujesz myszką na żywo',
+    'dj_presets': 'Gotowe wzorce skreczy',
+    'dj_deck_a': 'Deck A – bit',
+    'dj_deck_b': 'Deck B – skrecz',
+    'dj_src_beat': 'Podkład (bez acapelli)',
+    'dj_src_beat_aca': 'Podkład z acapellą',
+    'dj_src_aca': 'Acapella (ścieżka wokalu)',
+    'dj_src_file': 'Plik z dysku…',
+    'dj_no_beat': 'Brak podkładu w projekcie – wybierz plik',
+    'dj_no_aca': 'Brak ścieżki wokalu – wybierz plik albo dźwięk',
+    'dj_loading': 'Wczytywanie…',
+    'dj_play': 'Odtwórz / pauza',
+    'dj_cue': 'Cue',
+    'dj_cue_tip': 'Skocz do punktu cue',
+    'dj_set_cue': 'Ustaw cue',
+    'dj_set_cue_tip': 'Zapamiętaj obecne miejsce na płycie jako cue',
+    'dj_loop': 'Pętla',
+    'dj_pitch': 'Tempo %',
+    'dj_gain': 'Głośność',
+    'dj_mixer': 'Mikser',
+    'dj_curve': 'Krzywa',
+    'dj_curve_scratch': 'Skrecz (ostra)',
+    'dj_curve_mix': 'Miks (łagodna)',
+    'dj_xfader': 'Crossfader',
+    'dj_cut': 'CUT B',
+    'dj_cut_tip': 'Trzymaj = wycisz deck B (klik crossfadera)',
+    'dj_master': 'Master',
+    'dj_rec': 'Nagrywaj',
+    'dj_rec_tip': 'Nagraj występ i dodaj jako nową ścieżkę',
+    'dj_rec_added': 'Nagranie {s} s dodane jako nowa ścieżka',
+    'dj_keys': 'Chwyć płytę myszką i kręć: w prawo = do przodu, w lewo = do tyłu.  Spacja – bit, B/Enter – deck B, '
+               'C – cue B, A – automat, X (trzymaj) – cięcie crossfaderem, Z – crossfader A↔B',
+})
+S["en"].update({
+    'dj_title': 'DJ booth',
+    'dj_tip': 'DJ booth: two decks, crossfader, scratch live with the mouse',
+    'dj_presets': 'Scratch pattern presets',
+    'dj_deck_a': 'Deck A – beat',
+    'dj_deck_b': 'Deck B – scratch',
+    'dj_src_beat': 'Instrumental (no acapella)',
+    'dj_src_beat_aca': 'Instrumental with acapella',
+    'dj_src_aca': 'Acapella (vocal track)',
+    'dj_src_file': 'File from disk…',
+    'dj_no_beat': 'No backing track in the project – pick a file',
+    'dj_no_aca': 'No vocal track – pick a file or a sound',
+    'dj_loading': 'Loading…',
+    'dj_play': 'Play / pause',
+    'dj_cue': 'Cue',
+    'dj_cue_tip': 'Jump to the cue point',
+    'dj_set_cue': 'Set cue',
+    'dj_set_cue_tip': 'Remember the current record position as cue',
+    'dj_loop': 'Loop',
+    'dj_pitch': 'Pitch %',
+    'dj_gain': 'Volume',
+    'dj_mixer': 'Mixer',
+    'dj_curve': 'Curve',
+    'dj_curve_scratch': 'Scratch (sharp)',
+    'dj_curve_mix': 'Mix (smooth)',
+    'dj_xfader': 'Crossfader',
+    'dj_cut': 'CUT B',
+    'dj_cut_tip': 'Hold = mute deck B (crossfader click)',
+    'dj_master': 'Master',
+    'dj_rec': 'Record',
+    'dj_rec_tip': 'Record the performance and add it as a new track',
+    'dj_rec_added': '{s} s take added as a new track',
+    'dj_keys': 'Grab the record with the mouse and turn it: clockwise = forward, counter-clockwise = back.  '
+               'Space – beat, B/Enter – deck B, C – cue B, A – auto, X (hold) – crossfader cut, Z – crossfader A↔B',
+})
+
+S["pl"].update({
+    'dj_auto': 'Automat skreczu',
+    'dj_auto_btn': 'AUTO',
+    'dj_auto_tip': 'Wirtualna ręka DJ-a skreczuje deck B w rytm bitu z decku A (klawisz A)',
+    'dj_reach': 'Zasięg ręki',
+    'dj_bpm': 'Bit: {bpm} BPM',
+    'dj_rest': 'przerwa – ręka cofa płytę po cichu',
+    'dj_t_routine': 'Występ DJ-a – mieszanka technik z przerwami, jak na żywo',
+    'dj_t_baby': 'Baby – płyta tam i z powrotem, crossfader otwarty',
+    'dj_t_chirp': 'Chirp – krótkie „ćwierknięcia”, crossfader zamyka powrót',
+    'dj_t_transformer': 'Transformer – wolny ruch, crossfader szybko tnie',
+    'dj_t_tear': 'Tear – do przodu, powrót w dwóch szarpnięciach',
+    'dj_t_flare': 'Flare – kliknięcie crossfadera w środku każdego ruchu',
+    'dj_t_scribble': 'Scribble – drobne, szybkie drgania płyty',
+    'dj_t_drop': 'Drop – sample wrzucony na „raz” taktu',
+})
+
+S["en"].update({
+    'dj_auto': 'Auto scratch',
+    'dj_auto_btn': 'AUTO',
+    'dj_auto_tip': 'A virtual DJ hand scratches deck B in time with deck A (key A)',
+    'dj_reach': 'Hand reach',
+    'dj_bpm': 'Beat: {bpm} BPM',
+    'dj_rest': 'rest – hand silently rewinds the record',
+    'dj_t_routine': 'DJ routine – mix of techniques with rests, like live',
+    'dj_t_baby': 'Baby – record back and forth, fader open',
+    'dj_t_chirp': 'Chirp – short chirps, fader closes the return',
+    'dj_t_transformer': 'Transformer – slow move, fader cuts fast',
+    'dj_t_tear': 'Tear – forward, back in two jerks',
+    'dj_t_flare': 'Flare – one fader click inside every move',
+    'dj_t_scribble': 'Scribble – tiny fast record vibrations',
+    'dj_t_drop': 'Drop – sample dropped on the one',
+})
+
+S["pl"].update({
+    'dj_src_beat': 'Podkład z projektu',
+    'dj_src_nobeat': 'Bez bitu',
+    'dj_no_beat': 'Brak podkładu w projekcie – gra „Bez bitu”',
+    'dj_no_aca': 'Brak ścieżek w projekcie – dodaj wokal (acapellę)',
+})
+S["en"].update({
+    'dj_src_beat': 'Project backing track',
+    'dj_src_nobeat': 'No beat',
+    'dj_no_beat': 'No backing track in the project – playing “No beat”',
+    'dj_no_aca': 'No tracks in the project – add a vocal (acapella)',
+})
+
+S["pl"].update({'dj_sync': 'Razem z bitem', 'dj_sync_tip': 'Acapella gra razem z bitem, w tym samym miejscu co w projekcie'})
+S["en"].update({'dj_sync': 'With beat', 'dj_sync_tip': 'Acapella plays with the beat, aligned as in the project'})
+
+S["pl"].update({'dj_auto_on': '● AUTO WŁĄCZONE', 'dj_seek_tip': 'Przeciągnij, aby przewinąć utwór'})
+S["en"].update({'dj_auto_on': '● AUTO ON', 'dj_seek_tip': 'Drag to seek'})
+
+S["pl"].update({
+    'si_btn': 'Intro skrecz',
+    'si_tip': 'Skrecz z pierwszego słowa zaznaczonej ścieżki wokalu, potem wokal leci dalej',
+    'si_title': 'Skrecz na początku wokalu',
+    'si_body': 'Automat DJ-a skreczuje pierwsze słowo ścieżki „{name}” w rytm podkładu, a reszta wokalu zostaje bez zmian.',
+    'si_need_track': 'Najpierw kliknij ścieżkę wokalu (albo zaznacz jej fragment)',
+    'si_place': 'Gdzie',
+    'si_place_before': 'Przed wokalem – skrecz w taktach tuż przed wejściem, wokal nietknięty',
+    'si_place_replace': 'Zamiast początku wokalu – pierwsze takty to skrecz, potem wokal',
+    'si_bars': 'Długość skreczu',
+    'si_bars_1': '1 takt', 'si_bars_2': '2 takty', 'si_bars_4': '4 takty', 'si_bars_8': '8 taktów',
+    'si_tech': 'Technika',
+    'si_reach_sub': 'Jak daleko ręka pcha płytę (sekundy wokalu)',
+    'si_apply': 'Skreczuj',
+    'si_working': 'Skreczowanie… (wykrywanie bitu i pierwszego słowa)',
+    'si_done': 'Skrecz dodany jako nowa ścieżka od {at} ({bpm} BPM) – Ctrl+Z cofa',
+})
+S["en"].update({
+    'si_btn': 'Intro scratch',
+    'si_tip': 'Scratch the first word of the selected vocal track, then the vocal carries on',
+    'si_title': 'Scratch at the start of the vocal',
+    'si_body': 'The DJ hand scratches the first word of “{name}” in time with the beat; the rest of the vocal stays as is.',
+    'si_need_track': 'Click a vocal track first (or select part of it)',
+    'si_place': 'Where',
+    'si_place_before': 'Before the vocal – scratch in the bars right before it comes in, vocal untouched',
+    'si_place_replace': 'Instead of the vocal start – first bars are scratch, then the vocal',
+    'si_bars': 'Scratch length',
+    'si_bars_1': '1 bar', 'si_bars_2': '2 bars', 'si_bars_4': '4 bars', 'si_bars_8': '8 bars',
+    'si_tech': 'Technique',
+    'si_reach_sub': 'How far the hand pushes the record (seconds of vocal)',
+    'si_apply': 'Scratch',
+    'si_working': 'Scratching… (detecting the beat and the first word)',
+    'si_done': 'Scratch added as a new track from {at} ({bpm} BPM) – Ctrl+Z undoes',
+})
+S["pl"]['si_fallback'] = 'Za mało miejsca przed wokalem – skrecz zastąpił jego początek.'
+S["en"]['si_fallback'] = 'Not enough room before the vocal – the scratch replaced its start.'
+S["pl"].update({'fx_menu': 'Efekty', 'fx_menu_tip': 'Efekty: skrecze DJ (intro skrecz, pulpit DJ, wzorce)'})
+S["en"].update({'fx_menu': 'Effects', 'fx_menu_tip': 'Effects: DJ scratches (intro scratch, DJ booth, patterns)'})
+S["pl"].update({'si_preview': 'Podgląd', 'si_preview_sub': 'Posłuchaj skreczu z bitem i wejściem wokalu przed dodaniem',
+    'si_silent': 'W tym miejscu wokal jest cichy – zaznacz fragment, w którym słychać słowa'})
+S["en"].update({'si_preview': 'Preview', 'si_preview_sub': 'Hear the scratch with the beat and the vocal coming in before adding',
+    'si_silent': 'The vocal is silent here – select a part where words are audible'})
+S["pl"].update({'fx_scratches': 'Skrecze', 'si_place_drop': 'Skrecz → potem wokal (jak DJ) – skrecz słowa, przejście w całą frazę',
+    'si_place_replace': 'Zamiast początku wokalu – pierwsze takty to skrecz, dalej oryginał'})
+S["en"].update({'fx_scratches': 'Scratches', 'si_place_drop': 'Scratch → then vocal (DJ drop) – scratch the word, hand off into the phrase',
+    'si_place_replace': 'Instead of the vocal start – first bars are scratch, then the original'})
+S["pl"]['si_bars_drop'] = 'Dopasowana do zaznaczenia: ok. połowa to skrecz, przejście „tyky tyky”, końcówka wokalu'
+S["en"]['si_bars_drop'] = 'Fitted to the selection: about half is scratch, a “tyky tyky” hand-off, then the vocal ending'

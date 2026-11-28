@@ -111,7 +111,9 @@ class Timeline(AlbumChart):
             self.queue_draw()
 
     def _resize(self):
-        self.set_content_height(int(self._row_y(len(self.lanes))) + 4)
+        h = int(self._row_y(len(self.lanes))) + 4
+        if h != self.get_content_height():
+            self.set_content_height(h)
 
     # ---------------------------------------------------------------- geometria
     def _total(self):
@@ -692,6 +694,7 @@ class Timeline(AlbumChart):
     def _draw(self, _area, cr, w, h):
         """Fale 14+ ścieżek rysowane piksel po pikselu są drogie – warstwa statyczna jest zapamiętywana,
         a przy odtwarzaniu (10× na sekundę) dorysowuje się tylko kursor i zaznaczenie."""
+        self._resize()          # lane heights change with selection ("selected larger") – never clip the last lane
         key = self._static_key(w, h)
         if getattr(self, "_cache_key", None) != key:
             sf = cr.get_target().create_similar(cairo.CONTENT_COLOR_ALPHA, w, h)

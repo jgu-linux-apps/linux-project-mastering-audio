@@ -224,6 +224,21 @@ live GStreamer mixer and A/B player), `tests/` (test track generators).
 
 ## Version history
 
+- **0.19.8** – fix: with “Selected larger” the timeline grows when a lane is selected, so the last lane is never cut off under the scrollbar.
+- **0.19.7** – fix: “Scratch → then vocal” fits the actual phrase (detects where the vocal ends inside the selection), so the vocal ending is heard instead of the silence at the end of the selection.
+- **0.19.6** – Intro scratch “Scratch → then vocal” fits the selection: about half is scratch (on the beat grid), a light “tyky tyky” chirp hand-off with the vocal gated in 16ths, then the end of the phrase, ending exactly at the selection end.
+- **0.19.5** – fix: Intro scratch uses what you actually hear in the selection (the pasted clip, not the parent track’s old cut-out audio) and mutes the original in every track/clip of the selection.
+- **0.19.4** – Intro scratch “Scratch → then vocal (DJ drop)” (default): one clip with the scratched word followed by the whole phrase (smooth hand-off), the original in the selection is muted; Effects menu is now Effects → Scratches ▸.
+- **0.19.3** – fix: Intro scratch was silent after an earlier “instead of the start” (it read the already silenced mix) – it now always scratches the original vocal; ▶ Preview in the dialog plays the scratch over the beat with the vocal coming in, before adding it.
+- **0.19.2** – fix: Intro scratch works on the selection / selected clip (first phrase inside it, from the mixed track audio) instead of the start of the whole track; “instead of the start” silences only the scratched bars.
+- **0.19.1** – Intro scratch finds the first real vocal phrase (ignores clicks, breaths and quiet ad-libs at the start); scratch tools moved to a new “Effects” menu in the timeline toolbar.
+- **0.19.0** – Intro scratch: select a vocal track and the DJ hand scratches its first word in time with the beat (1–8 bars, before the vocal or instead of its first bars), added as a new track while the rest of the vocal stays; DJ booth no longer cut off on the right.
+- **0.18.4** – DJ booth: draggable seek bar on each deck (beat seek moves the acapella too), clear AUTO ON highlight (red button, label, platter ring), auto scratch starts on the nearest audible word instead of silence.
+- **0.18.3** – DJ booth: the acapella deck plays together with the beat (“With beat”, aligned as in the project) instead of staying silent until scratched.
+- **0.18.2** – fix: DJ booth decks stuck on “Loading…” (loading now runs in the booth’s own threads, not the app’s process pool).
+- **0.18.1** – DJ booth: deck A loads the project backing track automatically (or “No beat”), deck B lists the vocal tracks open in the project.
+- **0.18.0** – DJ booth auto scratch: a virtual DJ hand scratches deck B in time with deck A’s detected beat (baby, chirp, transformer, tear, flare, scribble, drop or a full DJ routine with rests), with human timing and reach variations and adjustable hand reach.
+- **0.17.0** – DJ booth: two live vinyl decks (beat with or without acapella / acapella or scratch sound), sharp scratch crossfader with CUT, mouse scratching on the platter, cue, loop, pitch, keyboard shortcuts and recording the performance into a new track. The Scratch button now opens the booth; pattern presets moved to the right-click menu.
 - **0.16.1** – fix: Small / Medium / Large also work with “Selected larger” on (selected lane = size + 50 px, others = half).
 - **0.16.0** – more natural scratches (minimum-jerk hand motion, platter inertia, speed-dependent anti-aliasing instead of harsh digital artefacts, darker and quieter slow moves, light vinyl noise only while the record moves, ±5 ms human timing); transport bar with rectangular buttons (to start, play / pause, stop, to end, loop of the selection); **New project** button (Ctrl+N).
 - **0.15.1** – the window scales properly when not maximized (the toolbar scrolls and shows icons only in a narrower window); smaller option tiles; a click anywhere on a lane moves the playback cursor there, like in Audacity.
