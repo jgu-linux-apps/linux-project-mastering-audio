@@ -31,13 +31,15 @@ class MainWindow(Adw.ApplicationWindow):
         self.views.add_titled_with_icon(self.album, "album", tr("tab_album"), "media-optical-symbolic")
 
         hb = Adw.HeaderBar()
-        hb.set_title_widget(Adw.ViewSwitcher(stack=self.views, policy=Adw.ViewSwitcherPolicy.WIDE))
+        hb.set_title_widget(Gtk.Box())                    # tytuł okna zbędny – miejsce na pasek menu
+        self._build_actions()
+        self.menubar = Gtk.PopoverMenuBar.new_from_model(self._menubar_model())
+        for cid, b in self._menu_items:
+            self.menubar.add_child(b, cid)
+        self.menubar.add_css_class("pma-menubar")
+        hb.pack_start(self.menubar)
+        hb.pack_start(Adw.ViewSwitcher(stack=self.views, policy=Adw.ViewSwitcherPolicy.WIDE))
         menu = Gio.Menu()
-        proj = Gio.Menu()
-        proj.append(tr("project_new"), "app.project-new")
-        proj.append(tr("project_open"), "app.project-open")
-        proj.append(tr("project_save"), "app.project-save")
-        menu.append_section(None, proj)
         lang = Gio.Menu()
         lang.append("Polski", "app.language::pl")
         lang.append("English", "app.language::en")
@@ -47,15 +49,7 @@ class MainWindow(Adw.ApplicationWindow):
             theme.append(tr("theme_" + k), f"app.theme::{k}")
         menu.append_submenu(tr("theme"), theme)
         menu.append(tr("about"), "app.about")
-        menu.append(tr("quit"), "app.quit")
         hb.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, primary=True))
-        for icon, tip, cb in (("document-save-symbolic", tr("project_save") + " (Ctrl+S)",
-                               lambda *_: self.save_project(self.project_path)),
-                              ("folder-open-symbolic", tr("project_open") + " (Ctrl+O)", lambda *_: self.open_project()),
-                              ("document-new-symbolic", tr("project_new") + " (Ctrl+N)", lambda *_: self.new_project())):
-            b = Gtk.Button(icon_name=icon, tooltip_text=tip)
-            b.connect("clicked", cb)
-            hb.pack_start(b)
         self.term_btn = Gtk.ToggleButton(icon_name="utilities-terminal-symbolic", tooltip_text=tr("terminal"))
         hb.pack_end(self.term_btn)
 
@@ -78,12 +72,10 @@ class MainWindow(Adw.ApplicationWindow):
         bp_mid = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 1500sp"))
         for lb in self.vocal.tl_labels:
             bp_mid.add_setter(lb, "visible", False)
-        bp_mid.add_setter(self.vocal.tl_focus, "label", "")
         self.add_breakpoint(bp_mid)
         bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 960sp"))
         for lb in self.vocal.tl_labels:                       # tu też – działa ostatni pasujący breakpoint
             bp.add_setter(lb, "visible", False)
-        bp.add_setter(self.vocal.tl_focus, "label", "")
         bp.add_setter(self.album.columns, "orientation", Gtk.Orientation.VERTICAL)
         bp.add_setter(self.album.columns, "homogeneous", False)
         self.add_breakpoint(bp)
@@ -187,6 +179,7 @@ class MainWindow(Adw.ApplicationWindow):
             self.toast(f"{tr('error')}: {e}")
             return
         self.project_path = path
+        self._add_recent(path)
         self.set_title(f"{os.path.basename(path)} – {APP_NAME}")
         L.log(f"projekt zapisany: {path}", "ok", tag="project")
         self.toast(tr("project_saved", name=os.path.basename(path)))
@@ -194,6 +187,204 @@ class MainWindow(Adw.ApplicationWindow):
         then, self._after_save = getattr(self, "_after_save", None), None
         if then:
             then()
+
+    # ------------------------------------------------------------------ pasek menu (Plik / Edycja / Efekty)
+    def _build_actions(self):
+        v = self.vocal
+        for name, cb in (("save-as", lambda: self.save_project(None)),
+                         ("undo", lambda: v.tl_action("undo")), ("cut", lambda: v.tl_action("cut")),
+                         ("copy", lambda: v.tl_action("copy")), ("paste", lambda: v.tl_action("paste")),
+                         ("silence", lambda: v.tl_action("silence")),
+                         ("fx-intro", v.scratch_intro_dialog), ("fx-dj", v.dj_booth),
+                         ("fx-patterns", v.scratch_dialog), ("fx-manual", v.manual_dialog), ("recent-clear", self._clear_recent)):
+            a = Gio.SimpleAction.new(name, None)
+            a.connect("activate", lambda *_a, cb=cb: cb())
+            self.add_action(a)
+        tool = Gio.SimpleAction.new_stateful("tool", GLib.VariantType.new("s"), GLib.Variant("s", "move"))
+
+        def on_tool(act, val):
+            act.set_state(val)
+            v.set_tool(val.get_string())
+        tool.connect("activate", on_tool)
+        self.add_action(tool)
+        pa = Gio.SimpleAction.new("preset", GLib.VariantType.new("s"))
+        pa.connect("activate", lambda _a, k: v.cards[k.get_string()].set_active(True))
+        self.add_action(pa)
+        la = Gio.SimpleAction.new("level-all", None)
+        la.connect("activate", lambda *_: v.level_all())
+        self.add_action(la)
+        a = Gio.SimpleAction.new("recent", GLib.VariantType.new("s"))
+        a.connect("activate", lambda _a, p: self.open_project(p.get_string()))
+        self.add_action(a)
+
+    def _menubar_model(self):
+        bar = Gio.Menu()
+
+        self._menu_items = []
+        self._subpops = []                              # GTK4 nie rysuje ikon przy podpisach – własne wiersze
+
+        def row(label, action, icon, sub=None):
+            """Wiersz menu: ikona + nazwa (+ szary opis pod spodem)."""
+            name, _, target = action.partition("::")
+            b = Gtk.Button(action_name=name)
+            if target:
+                b.set_action_target_value(GLib.Variant("s", target))
+            b.add_css_class("flat")
+            b.add_css_class("pma-menuitem")
+            box = Gtk.Box(spacing=10)
+            box.append(Gtk.Image(icon_name=icon, pixel_size=20 if sub else 16))
+            if sub:                                        # dwie linie: nazwa + co się stanie
+                col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+                col.append(Gtk.Label(label=label, xalign=0))
+                d = Gtk.Label(label=sub, xalign=0)
+                d.add_css_class("dim-label")
+                d.add_css_class("caption")
+                col.append(d)
+                box.append(col)
+            else:
+                box.append(Gtk.Label(label=label, xalign=0, hexpand=True))
+            b.set_child(box)
+            b.connect("clicked", self._close_menus)
+            return b
+
+        def custom(menu, label, widget):
+            cid = f"mi{len(self._menu_items)}"
+            it = Gio.MenuItem.new(label, None)
+            it.set_attribute_value("custom", GLib.Variant("s", cid))
+            menu.append_item(it)
+            self._menu_items.append((cid, widget))
+
+        def item(menu, label, action, icon, sub=None):
+            custom(menu, label, row(label, action, icon, sub))
+
+        def submenu(menu, label, icon, rows, on_open=None):
+            """Podmenu ze strzałką ▸ – własne okienko obok (podmenu GTK nie pokazuje własnych wierszy z ikonami)."""
+            b = Gtk.Button()
+            b.add_css_class("flat")
+            b.add_css_class("pma-menuitem")
+            box = Gtk.Box(spacing=10)
+            box.append(Gtk.Image(icon_name=icon))
+            box.append(Gtk.Label(label=label, xalign=0, hexpand=True))
+            box.append(Gtk.Image(icon_name="go-next-symbolic"))
+            b.set_child(box)
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            for r in rows:
+                inner.append(r if isinstance(r, Gtk.Widget) else row(*r))
+            # bez autohide: zagnieżdżone okienko z własnym „grabem” zawieszało całe menu (i aplikację)
+            pop = Gtk.Popover(child=inner, position=Gtk.PositionType.RIGHT, has_arrow=False, autohide=False)
+            pop.add_css_class("menu")
+            pop.set_parent(b)
+            self._subpops.append(pop)
+            if on_open:
+                pop.connect("show", lambda *_: on_open())
+
+            def open_sub(*_):
+                for other in self._subpops:
+                    if other is not pop:
+                        other.popdown()
+                if not pop.get_visible():
+                    pop.popup()
+                parent = b.get_ancestor(Gtk.Popover)
+                if parent is not None and not getattr(parent, "_pma_hooked", False):
+                    parent._pma_hooked = True             # zamknięcie menu Efekty zamyka też podmenu
+                    parent.connect("closed", lambda *_: [q.popdown() for q in self._subpops])
+            b.connect("clicked", open_sub)
+            hover = Gtk.EventControllerMotion()
+            hover.connect("enter", open_sub)
+            b.add_controller(hover)
+            custom(menu, label, b)
+        f = Gio.Menu()
+        s1 = Gio.Menu()
+        item(s1, tr("project_new"), "app.project-new", "document-new-symbolic")
+        item(s1, tr("project_open") + "…", "app.project-open", "folder-open-symbolic")
+        self.recent_menu = Gio.Menu()
+        self._fill_recent()
+        s1.append_submenu(tr("menu_recent"), self.recent_menu)
+        f.append_section(None, s1)
+        s2 = Gio.Menu()
+        item(s2, tr("project_save"), "app.project-save", "document-save-symbolic")
+        item(s2, tr("project_save_as") + "…", "win.save-as", "document-save-as-symbolic")
+        f.append_section(None, s2)
+        s3 = Gio.Menu()
+        item(s3, tr("quit"), "app.quit", "application-exit-symbolic")
+        f.append_section(None, s3)
+        bar.append_submenu(tr("menu_file"), f)
+        e = Gio.Menu()
+        e1 = Gio.Menu()
+        item(e1, tr("tl_undo"), "win.undo", "edit-undo-symbolic")
+        e.append_section(None, e1)
+        e2 = Gio.Menu()
+        for k, act, icon in (("tl_cut", "cut", "edit-cut-symbolic"), ("tl_copy", "copy", "edit-copy-symbolic"),
+                             ("tl_paste", "paste", "edit-paste-symbolic"),
+                             ("tl_silence", "silence", "audio-volume-muted-symbolic")):
+            item(e2, tr(k), "win." + act, icon)
+        e.append_section(None, e2)
+        e3 = Gio.Menu()
+        item(e3, tr("tl_move"), "win.tool::move", "view-pan-symbolic")
+        item(e3, tr("tl_select"), "win.tool::select", "edit-select-symbolic")
+        e.append_section(None, e3)
+        bar.append_submenu(tr("menu_edit"), e)
+        fx = Gio.Menu()
+        submenu(fx, tr("fx_scratches"), "media-playlist-shuffle-symbolic", [
+            (tr("fxm_quick"), "win.fx-patterns", "weather-storm-symbolic", tr("fxm_quick_d")),
+            (tr("fxm_intro"), "win.fx-intro", "audio-input-microphone-symbolic", tr("fxm_intro_d")),
+            (tr("fxm_dj"), "win.fx-dj", "multimedia-equalizer-symbolic", tr("fxm_dj_d"))])
+        # Mastering ▸ – style wokalu (te same co kafle w zakładce Wokal) + wyrównanie głośności
+        from ..engine import vocal as V
+        self._preset_marks = {}
+        mrows = []
+        for key in V.PRESET_ORDER:
+            act = "win.fx-manual" if key == "manual" else f"win.preset::{key}"
+            desc = tr("mdl_menu_d") if key == "manual" else tr(f"vp_{key}_d")
+            r = row(tr("vp_" + key) + ("…" if key == "manual" else ""), act, "object-select-symbolic", desc)
+            self._preset_marks[key] = r.get_child().get_first_child()
+            mrows.append(r)
+        sep = Gtk.Separator()
+        mrows.append(sep)
+        mrows.append(row(tr("level_all"), "win.level-all", "object-flip-vertical-symbolic"))
+
+        def mark():
+            for k, img in self._preset_marks.items():
+                img.set_opacity(1.0 if k == self.vocal.album_preset else 0.0)
+        submenu(fx, tr("fx_mastering"), "audio-speakers-symbolic", mrows, on_open=mark)
+        bar.append_submenu(tr("fx_menu"), fx)
+        return bar
+
+    def _close_menus(self, w):
+        for q in getattr(self, "_subpops", []):
+            q.popdown()
+        while w is not None:
+            if isinstance(w, Gtk.Popover):
+                w.popdown()
+            w = w.get_parent()
+
+    def _fill_recent(self):
+        m = self.recent_menu
+        m.remove_all()
+        items = [p for p in i18n.load_settings().get("recent", []) if os.path.exists(p)]
+        sec = Gio.Menu()
+        for p in items:
+            it = Gio.MenuItem.new(os.path.basename(p).replace("_", "__"), None)
+            it.set_action_and_target_value("win.recent", GLib.Variant("s", p))
+            sec.append_item(it)
+        if not items:
+            sec.append(tr("menu_recent_empty"), "win.recent-none")
+        m.append_section(None, sec)
+        if items:
+            m.append(tr("menu_recent_clear"), "win.recent-clear")
+
+    def _add_recent(self, path):
+        st = i18n.load_settings()
+        lst = [path] + [p for p in st.get("recent", []) if p != path]
+        st["recent"] = lst[:10]
+        i18n.save_settings(st)
+        self._fill_recent()
+
+    def _clear_recent(self):
+        st = i18n.load_settings()
+        st["recent"] = []
+        i18n.save_settings(st)
+        self._fill_recent()
 
     def open_project(self, path=None):
         if path is None:
@@ -224,6 +415,7 @@ class MainWindow(Adw.ApplicationWindow):
         if data.get("tab") in ("vocal", "album"):
             self.views.set_visible_child_name(data["tab"])
         self.project_path = path
+        self._add_recent(path)
         self.set_title(f"{os.path.basename(path)} – {APP_NAME}")
         L.log(f"projekt otwarty: {path}", "ok", tag="project")
         self.mark_saved()

@@ -191,3 +191,5 @@ scale.vertical > trough > slider {
   background-color: alpha(@accent_bg_color, 0.85);
   color: @accent_fg_color;
 }
+
+.pma-menuitem { padding: 4px 10px; min-height: 28px; border-radius: 6px; font-weight: normal; }

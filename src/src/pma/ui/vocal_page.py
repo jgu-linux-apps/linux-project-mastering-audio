@@ -35,6 +35,7 @@ class VTrack:
         self.solo = False
         self.offset_ms = 0.0
         self.ops = []                       # edycje z osi czasu (wyciszenia, wklejenia) – czas ścieżki, bez offsetu
+        self.manual = None                  # własne ustawienia „Ręczny” tej ścieżki (None = wspólne z zakładki)
         self.clips = []                     # osobne klipy (wklejki) na torze tej ścieżki
         self.dry = self.wet = None          # pliki dla miksera (już przesunięte o offset_ms)
         self.raw = None                     # (dry, wet) prosto z renderu – przed przesunięciem
@@ -74,6 +75,7 @@ class Backing:
         self.solo = False
         self.in_mix = False
         self.fx = 0
+        self.ops = []                       # edycje z osi czasu (wyciszenia) – czas podkładu, bez offsetu
         self.offset_ms = 0.0
         self.raw = None
         self.shift_token = 0
@@ -250,7 +252,10 @@ class VocalPage(Gtk.Box):
         return g
 
     def _manual_label(self, k):
-        v = self.manual[k]
+        self.manual_w[k][1].set_text(self._fmt_manual(k, self.manual[k]))
+
+    @staticmethod
+    def _fmt_manual(k, v):
         if k == "lowcut":
             t = f"{v:.0f} Hz"
         elif k in ("body", "mud", "presence", "air"):
@@ -269,7 +274,7 @@ class VocalPage(Gtk.Box):
             t = f"{v * 100:.0f}%"
         else:                                   # deess, saturation
             t = tr("off") if v <= 0 else f"{v:.0f}%"
-        self.manual_w[k][1].set_text(t)
+        return t
 
     def _on_manual(self, sc, k):
         lo, hi, step = V.MANUAL_RANGES[k]
@@ -288,8 +293,8 @@ class VocalPage(Gtk.Box):
         s = i18n.load_settings()
         s["vocal_manual"] = self.manual
         i18n.save_settings(s)
-        for t in self.tracks:
-            if t.preset == "manual":
+        for t in self._all():
+            if t.preset == "manual" and not t.manual:
                 self._render(t)
         return False
 
@@ -436,70 +441,70 @@ class VocalPage(Gtk.Box):
             b.add_css_class("flat")
             b.connect("clicked", lambda *_: cb())
             return b
-        self.tl_play = btn("media-playback-start-symbolic", tr("play") + " (Space)", lambda: self.play_toggle())
-        self.tl_play.add_css_class("circular")
-        home = btn("media-skip-backward-symbolic", tr("to_start") + " (Home)", lambda: self.to_start())
-        home.add_css_class("circular")
-        bar.append(home)
-        bar.append(self.tl_play)
+        # narzędzie: Przesuń / Zaznacz – zawsze widoczne (też w menu Edycja, stan wspólny przez win.tool)
         tools = Gtk.Box()
         tools.add_css_class("linked")
-        mv = Gtk.ToggleButton(tooltip_text=tr("tl_move_tip"), active=True)
-        mv.set_child(self._icon_label("view-pan-symbolic", tr("tl_move")))
-        sel = Gtk.ToggleButton(tooltip_text=tr("tl_select_tip"), group=mv)
-        sel.set_child(self._icon_label("edit-select-symbolic", tr("tl_select")))
-        mv.connect("toggled", lambda b: b.get_active() and self.timeline.set_tool("move"))
-        sel.connect("toggled", lambda b: b.get_active() and self.timeline.set_tool("select"))
-        tools.append(mv)
-        tools.append(sel)
+        self.tool_btns = {}
+        mv = Gtk.ToggleButton(icon_name="view-pan-symbolic", tooltip_text=tr("tl_move_tip"), active=True)
+        sel = Gtk.ToggleButton(icon_name="edit-select-symbolic", tooltip_text=tr("tl_select_tip"), group=mv)
+        for name, b in (("move", mv), ("select", sel)):
+            b.connect("toggled", lambda b, name=name: b.get_active() and self.set_tool(name))
+            self.tool_btns[name] = b
+            tools.append(b)
         bar.append(tools)
         bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
-        for icon, key, act in (("edit-cut-symbolic", "tl_cut", "cut"), ("edit-copy-symbolic", "tl_copy", "copy"),
-                               ("edit-paste-symbolic", "tl_paste", "paste"),
-                               ("audio-volume-muted-symbolic", "tl_silence", "silence"),
-                               ("edit-undo-symbolic", "tl_undo", "undo")):
-            bar.append(btn(icon, tr(key + "_tip"), lambda act=act: self.tl_action(act), tr(key)))
-        bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
-        fx = Gio.SimpleActionGroup()                      # „Efekty” – skrecze (miejsce na kolejne efekty)
-        for name, cb in (("dj", self.dj_booth), ("intro", self.scratch_intro_dialog), ("patterns", self.scratch_dialog)):
-            a = Gio.SimpleAction.new(name, None)
-            a.connect("activate", lambda *_a, cb=cb: cb())
-            fx.add_action(a)
-        bar.insert_action_group("fx", fx)
-        fxm = Gio.Menu()
-        scm = Gio.Menu()
-        scm.append(tr("si_title") + "…", "fx.intro")
-        scm.append(tr("dj_title") + "…", "fx.dj")
-        scm.append(tr("dj_presets") + "…", "fx.patterns")
-        fxm.append_submenu(tr("fx_scratches"), scm)
-        fxb = Gtk.MenuButton(menu_model=fxm, tooltip_text=tr("fx_menu_tip"))
-        fxb.set_child(self._icon_label("media-playlist-shuffle-symbolic", tr("fx_menu")))
-        bar.append(fxb)
-        bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
-        hs = Gtk.Box()
-        hs.add_css_class("linked")
+        # rozmiar torów – jedna ikona, po kliknięciu rozwija się Mała / Średnia / Duża / Wielka
+        pop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        for m in ("top", "bottom", "start", "end"):
+            getattr(pop_box, f"set_margin_{m}")(6)
+        size_lb = Gtk.Label(label=tr("tl_h_m"))
         self._h_btns = {}
         first = None
-        for h, key in ((40, "tl_h_s"), (80, "tl_h_m"), (130, "tl_h_l")):
-            b = Gtk.ToggleButton(label=tr(key), tooltip_text=tr("tl_h_tip"), active=(h == 80))
+        for h, key in ((40, "tl_h_s"), (80, "tl_h_m"), (130, "tl_h_l"), (200, "tl_h_xl")):
+            b = Gtk.ToggleButton(label=tr(key), active=(h == 80))
+            b.add_css_class("flat")
+            b.get_child().set_xalign(0)
             if first:
                 b.set_group(first)
             else:
                 first = b
-            b.connect("toggled", lambda btn, h=h: btn.get_active() and self.timeline.base_h != h
-                      and self.timeline.set_heights(base=h, custom={}))
+
+            def on_size(btn, h=h, key=key):
+                if btn.get_active():
+                    size_lb.set_label(tr(key))
+                    if self.timeline.base_h != h:
+                        self.timeline.set_heights(base=h, custom={})
+            b.connect("toggled", on_size)
             self._h_btns[h] = b
-            hs.append(b)
-        bar.append(hs)
+            pop_box.append(b)
+        pop_box.append(Gtk.Separator())
         self.tl_focus = Gtk.CheckButton(label=tr("tl_focus"), tooltip_text=tr("tl_focus_tip"))
         self.tl_focus.connect("toggled", lambda b: self.timeline.set_heights(focus=b.get_active()))
-        bar.append(self.tl_focus)
+        pop_box.append(self.tl_focus)
+        hb = Gtk.Box(spacing=6)
+        hb.append(Gtk.Image(icon_name="view-list-symbolic"))
+        hb.append(size_lb)
+        self.tl_labels.append(size_lb)
+        hsb = Gtk.MenuButton(child=hb, popover=Gtk.Popover(child=pop_box), tooltip_text=tr("tl_h_tip"))
+        hsb.add_css_class("flat")
+        bar.append(hsb)
         sp = Gtk.Box(hexpand=True)
         bar.append(sp)
         for icon, tip, f in (("zoom-out-symbolic", tr("tl_zoom_out"), 1.25), ("zoom-in-symbolic", tr("tl_zoom_in"), 0.8),
                              ("zoom-fit-best-symbolic", tr("tl_zoom_fit"), 0)):
             bar.append(btn(icon, tip, lambda f=f: self._tl_zoom(f)))
         return bar
+
+    def set_tool(self, name):
+        """Jedno miejsce zmiany narzędzia – przyciski na pasku i menu Edycja zawsze zgodne."""
+        if self.timeline.tool != name:
+            self.timeline.set_tool(name)
+        b = self.tool_btns.get(name)
+        if b and not b.get_active():
+            b.set_active(True)
+        act = self.win.lookup_action("tool") if hasattr(self.win, "lookup_action") else None
+        if act and act.get_state().get_string() != name:
+            act.set_state(GLib.Variant("s", name))
 
     def _icon_label(self, icon, text):
         box = Gtk.Box(spacing=6)
@@ -530,6 +535,10 @@ class VocalPage(Gtk.Box):
             return [], None
         objs, a, b = sel
         out = []
+        bk = self.backing
+        if bk and bk in objs and bk.raw:
+            off = bk.offset_ms / 1000
+            out.append((bk, max(0.0, a - off), max(0.0, b - off)))
         for t in self.tracks:
             if t in objs:
                 off = t.offset_ms / 1000
@@ -576,7 +585,8 @@ class VocalPage(Gtk.Box):
                     self.timeline.queue_draw()
                     return
                 if kind == "ops":
-                    tracks = [t for t in (obj if isinstance(obj, tuple) else (obj,)) if t in self._all() and t.ops]
+                    tracks = [t for t in (obj if isinstance(obj, tuple) else (obj,))
+                              if (t in self._all() or t is self.backing) and t.ops]
                     if not tracks:
                         continue
                     for t in tracks:
@@ -653,8 +663,13 @@ class VocalPage(Gtk.Box):
             if act in ("copy", "cut"):
                 # schowek: fragment każdej ścieżki + jej przesunięcie względem początku zaznaczenia na osi czasu
                 # razem z edycjami źródła: klip ma dokładnie to, co słychać w zaznaczeniu (wklejki, skrecze…)
-                self.clipboard = [(t.path, a, b, (t.offset_ms / 1000 + a) - span[0], [list(o) for o in t.ops],
-                                   t.preset) for t, a, b in items]
+                vocal = [it for it in items if it[0] is not self.backing]
+                if not vocal and act == "copy":
+                    self.win.toast(tr("bk_no_copy"))
+                    return
+                if vocal:
+                    self.clipboard = [(t.path, a, b, (t.offset_ms / 1000 + a) - span[0], [list(o) for o in t.ops],
+                                       t.preset) for t, a, b in vocal]
                 L.log(f"skopiowano {span[1] - span[0]:.2f} s z {len(items)} {plural(len(items), 'stem', 'pl')}",
                       tag="edit")
             if act == "silence":
@@ -868,6 +883,151 @@ class VocalPage(Gtk.Box):
         if getattr(self.mixer, "playing", False):
             self.mixer.pause()
         DJWindow(self).present()
+
+    def manual_dialog(self):
+        """Efekty → Mastering → Ręczny: suwaki dla ZAZNACZONEGO wokalu, z podglądem (jak efekty w Audacity)."""
+        items, span = self._sel_tracks()
+        t = next((o for o, _a, _b in items if o is not self.backing), None) or self.timeline.selected
+        if isinstance(t, Clip):
+            t = t.parent
+        if t not in self.tracks:
+            self.win.toast(tr("mdl_need_track"))
+            return
+        m = dict(t.manual or self.manual)
+        off = t.offset_ms / 1000
+        if span:
+            a, b = max(0.0, span[0] - off), max(0.0, span[1] - off)
+        else:
+            a = max(0.0, self.timeline.position - off)
+            b = a + 10.0
+        d = Adw.Dialog(title=tr("mdl_title"), content_width=860, content_height=560)
+        tv = Adw.ToolbarView()
+        hb = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
+        cancel = Gtk.Button(label=tr("cancel"))
+        ok = Gtk.Button(label=tr("mdl_apply"), css_classes=["suggested-action"])
+        hb.pack_start(cancel)
+        hb.pack_end(ok)
+        tv.add_top_bar(hb)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for mm in ("top", "bottom", "start", "end"):
+            getattr(body, f"set_margin_{mm}")(14)
+        # pasek podglądu: ▶  nazwa ścieżki · długość fragmentu   [↶]
+        top = Gtk.Box(spacing=10)
+        prev_btn = Gtk.Button(icon_name="media-playback-start-symbolic", valign=Gtk.Align.CENTER,
+                              css_classes=["circular", "suggested-action"], tooltip_text=tr("si_preview"))
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.CENTER)
+        nm = Gtk.Label(label=os.path.basename(t.path), xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
+        nm.add_css_class("heading")
+        sub = Gtk.Label(label=tr("mdl_sub", d=f"{b - a:.1f}"), xalign=0)
+        sub.add_css_class("dim-label")
+        sub.add_css_class("caption")
+        info.append(nm)
+        info.append(sub)
+        rst = Gtk.Button(icon_name="edit-undo-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("mk_reset"))
+        rst.add_css_class("flat")
+        for w in (prev_btn, info, rst):
+            top.append(w)
+        body.append(top)
+        cols = Gtk.Grid(column_spacing=10, row_spacing=10, column_homogeneous=True)
+        scales = {}
+        for i, (title, keys) in enumerate(self.TILES):
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, css_classes=["card"])
+            for mm in ("top", "bottom", "start", "end"):
+                getattr(card, f"set_margin_{mm}")(0)
+            inner = Gtk.Grid(column_spacing=8, row_spacing=0)
+            for mm in ("top", "bottom"):
+                getattr(inner, f"set_margin_{mm}")(8)
+            for mm in ("start", "end"):
+                getattr(inner, f"set_margin_{mm}")(12)
+            h = Gtk.Label(label=tr(title), xalign=0, margin_bottom=2)
+            h.add_css_class("heading")
+            inner.attach(h, 0, 0, 3, 1)
+            for r, k in enumerate(keys, start=1):
+                lo, hi, step = V.MANUAL_RANGES[k]
+                name = Gtk.Label(label=tr("mk_" + k), xalign=0, width_chars=12, ellipsize=Pango.EllipsizeMode.END)
+                name.add_css_class("caption")
+                sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, step)
+                sc.set_draw_value(False)
+                sc.set_hexpand(True)
+                sc.set_value(m[k])
+                val = Gtk.Label(xalign=1, width_chars=7)
+                val.add_css_class("caption")
+                val.add_css_class("numeric")
+                val.set_text(self._fmt_manual(k, m[k]))
+                sc.connect("value-changed", lambda s_, k=k, val=val: val.set_text(
+                    self._fmt_manual(k, round(s_.get_value() / V.MANUAL_RANGES[k][2]) * V.MANUAL_RANGES[k][2])))
+                inner.attach(name, 0, r, 1, 1)
+                inner.attach(sc, 1, r, 1, 1)
+                inner.attach(val, 2, r, 1, 1)
+                scales[k] = sc
+            card.append(inner)
+            cols.attach(card, i % 2, i // 2, 1, 1)
+        body.append(cols)
+        rst.connect("clicked", lambda *_: [sc.set_value(V.MANUAL_DEFAULT[k]) for k, sc in scales.items()])
+        tv.set_content(Gtk.ScrolledWindow(child=body, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                          propagate_natural_height=True))
+        d.set_child(tv)
+        from gi.repository import Gst
+        player = {"p": None}
+
+        def values():
+            return {k: round(sc.get_value() / V.MANUAL_RANGES[k][2]) * V.MANUAL_RANGES[k][2]
+                    for k, sc in scales.items()}
+
+        def stop_preview():
+            if player["p"] is not None:
+                player["p"].set_state(Gst.State.NULL)
+                player["p"] = None
+            prev_btn.set_icon_name("media-playback-start-symbolic")
+
+        def preview(*_):
+            if player["p"] is not None:
+                return stop_preview()
+            if self.mixer.playing:
+                self.mixer.pause()
+            sub.set_text(tr("rendering"))
+            prev_btn.set_sensitive(False)
+
+            def got(f):
+                prev_btn.set_sensitive(True)
+                try:
+                    path = f.result()
+                except Exception as e:  # noqa: BLE001
+                    sub.set_text(str(e)[:80])
+                    return False
+                sub.set_text(tr("mdl_sub", d=f"{b - a:.1f}"))
+                pb = Gst.ElementFactory.make("playbin", None)
+                pb.set_property("uri", Gio.File.new_for_path(path).get_uri())
+                bus = pb.get_bus()
+                bus.add_signal_watch()
+                bus.connect("message::eos", lambda *_: stop_preview())
+                pb.set_state(Gst.State.PLAYING)
+                player["p"] = pb
+                prev_btn.set_icon_name("media-playback-stop-symbolic")
+                return False
+            self.ex.submit(V.render_preview, t.path, self.fs, values(), a, b, t.fx).add_done_callback(
+                lambda f: GLib.idle_add(got, f))
+        prev_btn.connect("clicked", preview)
+
+        def apply(*_):
+            vals = values()
+            stop_preview()
+            d.close()
+            for o in [t] + t.clips:
+                o.manual = dict(vals)
+            L.log(f"{os.path.basename(t.path)}: Ręczny (własne ustawienia)", tag="ui")
+            if t.preset != "manual":
+                t.w["dd"].set_selected(V.PRESET_ORDER.index("manual"))   # -> _on_track_preset -> render
+            else:
+                self._render(t)
+            for c in t.clips:
+                c.preset = "manual"
+                self._render(c)
+            self.win.toast(tr("mdl_done", name=os.path.basename(t.path)))
+        ok.connect("clicked", apply)
+        cancel.connect("clicked", lambda *_: d.close())
+        d.connect("closed", lambda *_: stop_preview())
+        d.present(self.win)
 
     def scratch_intro_dialog(self):
         """Selected vocal track -> realistic DJ scratch of its first word at the start, rest of the vocal kept."""
@@ -1235,16 +1395,18 @@ class VocalPage(Gtk.Box):
             return
         b.shift_token += 1
         tok = b.shift_token
-        if abs(b.offset_ms) < 0.5:
+        if abs(b.offset_ms) < 0.5 and not b.ops:
             b.dry = b.raw
+            self._tl_peaks(b, b.raw)
             self._remix()
             return
-        fut = self.ex.submit(V.shift_file, b.raw, b.offset_ms)
+        fut = self.ex.submit(V.prepare_backing_edit, b.raw, [list(o) for o in b.ops], b.offset_ms)
 
         def done(f):
             if b is self.backing and tok == b.shift_token:
                 try:
-                    b.dry = f.result()
+                    b.dry, pk, dur = f.result()
+                    self.timeline.set_peaks(b, pk, dur)
                 except Exception as e:  # noqa: BLE001
                     b.error = str(e)
                 self._bk_fill()
@@ -1571,7 +1733,7 @@ class VocalPage(Gtk.Box):
         t.error = ""
         self._fill_sub(t)
         fut = self.ex.submit(V.render_track, t.path, t.preset, self.fs,
-                             dict(self.manual) if t.preset == "manual" else None)
+                             dict(t.manual or self.manual) if t.preset == "manual" else None)
         fut.add_done_callback(lambda f: GLib.idle_add(self._rendered, t, tok, f))
         self._update()
 
@@ -1594,6 +1756,9 @@ class VocalPage(Gtk.Box):
 
     def _post(self, t):
         """Edycje z osi czasu + przesunięcie: szybkie operacje na gotowych plikach, w tle."""
+        if t is self.backing:
+            self._bk_shift()
+            return
         if t.raw is None:
             return
         t.shift_token += 1
@@ -1878,11 +2043,12 @@ class VocalPage(Gtk.Box):
                        custom={t.path: tl.custom_h[id(t)] for t in self.tracks if id(t) in tl.custom_h})
         return dict(preset=self.album_preset, manual=dict(self.manual), heights=heights,
                     tracks=[dict(path=t.path, preset=t.preset, volume_db=t.volume_db, fx=t.fx, mute=t.mute,
+                                 manual=dict(t.manual) if t.manual else None,
                                  offset_ms=t.offset_ms, ops=[list(op) for op in t.ops],
                                  clips=[dict(path=c.path, preset=c.preset, offset_ms=c.offset_ms,
                                              ops=[list(op) for op in c.ops]) for c in t.clips]) for t in self.tracks],
                     backing=dict(path=b.path, volume_db=b.volume_db, mute=b.mute, in_mix=b.in_mix,
-                                 offset_ms=b.offset_ms) if b else None)
+                                 offset_ms=b.offset_ms, ops=[list(op) for op in b.ops]) if b else None)
 
     def set_state(self, d, missing):
         if self.busy:
@@ -1903,6 +2069,8 @@ class VocalPage(Gtk.Box):
         if bk and os.path.exists(bk.get("path", "")):
             self.set_backing(bk["path"], float(bk.get("volume_db", 0)), bool(bk.get("mute")), bool(bk.get("in_mix")),
                              float(bk.get("offset_ms", 0.0)))
+            if self.backing:
+                self.backing.ops = [list(op) for op in bk.get("ops") or []]
         elif bk:
             missing.append(bk.get("path", "?"))
         if not items:
@@ -1919,6 +2087,8 @@ class VocalPage(Gtk.Box):
             t.volume_db = float(it.get("volume_db", 0.0))
             t.fx = float(it.get("fx", V.get_preset(t.preset, self.manual).fx_default))
             t.mute = bool(it.get("mute"))
+            if it.get("manual"):
+                t.manual = {**V.MANUAL_DEFAULT, **{k: v for k, v in it["manual"].items() if k in V.MANUAL_DEFAULT}}
             t.offset_ms = float(it.get("offset_ms", 0.0))
             t.ops = [list(op) for op in it.get("ops", []) if op and op[0] in ("silence", "paste", "scratch", "trim")]
             for cd in it.get("clips", []):

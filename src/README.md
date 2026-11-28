@@ -224,6 +224,17 @@ live GStreamer mixer and A/B player), `tests/` (test track generators).
 
 ## Version history
 
+- **0.22.1** – compact Manual dialog: wide window, two columns of cards, one line per slider (name · slider · value), preview bar on top, Cancel / Apply in the header.
+- **0.22.0** – Effects → Mastering → Manual… opens a dialog for the selected vocal: all manual sliders, ▶ preview of the selected part (or 10 s from the cursor), Apply; settings are per track and saved in the project.
+- **0.21.4** – fix: Effects submenus no longer freeze the app; opening one closes the other, closing the menu closes both.
+- **0.21.3** – Effects → Mastering ▸ submenu: every vocal style (same as the cards on the Vocal tab, current one ticked) and Level all.
+- **0.21.2** – Effects → Scratches ▸ submenu (room for more effect groups).
+- **0.21.1** – clearer Effects menu: Quick scratch, Scratch into the vocal, DJ booth – each with its own icon and a one-line description.
+- **0.21.0** – the backing lane can be selected (alone or together with vocals) and edited: Silence, Cut / Delete (silence), Ctrl+Z; edits are saved in the project.
+- **0.20.3** – fix: Move / Select tool buttons back on the timeline bar (in sync with Edit menu), so lanes can be selected and edited again.
+- **0.20.2** – fix: scratch effects visible again in the Effects menu (section “Scratches” with icons).
+- **0.20.1** – everything in the menu bar with icons (move / select tools in Edit); timeline bar keeps only lane size and zoom; header keeps Vocal / Album.
+- **0.20.0** – standard menu bar (File: new, open, open recent, save, save as, quit; Edit: undo, cut, copy, paste, silence; Effects), Vocal / Album switcher next to Open, lane size under one icon with a new **Huge** size; transport buttons removed from the timeline bar (bottom transport stays).
 - **0.16.1** – fix: Small / Medium / Large also work with “Selected larger” on (selected lane = size + 50 px, others = half).
 - **0.16.0** – more natural scratches (minimum-jerk hand motion, platter inertia, speed-dependent anti-aliasing instead of harsh digital artefacts, darker and quieter slow moves, light vinyl noise only while the record moves, ±5 ms human timing); transport bar with rectangular buttons (to start, play / pause, stop, to end, loop of the selection); **New project** button (Ctrl+N).
 - **0.15.1** – the window scales properly when not maximized (the toolbar scrolls and shows icons only in a narrower window); smaller option tiles; a click anywhere on a lane moves the playback cursor there, like in Audacity.

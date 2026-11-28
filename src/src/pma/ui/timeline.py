@@ -150,7 +150,7 @@ class Timeline(AlbumChart):
         if self.focus_mode:
             sel = getattr(self.selected, "parent", None) or self.selected
             # tryb „zaznaczony większy” też słucha Mała / Średnia / Duża: zaznaczony = wysokość + 50, reszta = połowa
-            return min(220, self.base_h + 50) if obj is sel else max(30, self.base_h // 2)
+            return min(260, self.base_h + 50) if obj is sel else max(30, self.base_h // 2)
         return self.base_h
 
     def _row_y(self, i):
@@ -354,7 +354,7 @@ class Timeline(AlbumChart):
             return
         if self._selecting(gesture) and x >= LABEL_W:
             lane = self._lane_at(y)
-            if lane and lane.kind == "vocal":
+            if lane and lane.kind in ("vocal", "backing"):
                 self.selected = lane.obj
                 self.selection = None
                 self.on_seek(max(0.0, self._t(x)))           # klik = kursor wklejania w tym miejscu
@@ -397,7 +397,7 @@ class Timeline(AlbumChart):
             return
         if self._selecting(g):
             lane = self._lane_at(y)
-            self._sel_drag = (self.lanes.index(lane), self._t(x)) if lane and lane.kind == "vocal" and x >= LABEL_W else None
+            self._sel_drag = (self.lanes.index(lane), self._t(x)) if lane and lane.kind in ("vocal", "backing") and x >= LABEL_W else None
             self._drag = None
             return
         edge = self._edge_hit(x, y)
@@ -454,7 +454,7 @@ class Timeline(AlbumChart):
             i1 = (0 if sy + dy < RULER_H else len(self.lanes) - 1) if i1 is None else i1
             i1 = max(0, min(len(self.lanes) - 1, i1))
             lo, hi = sorted((i0, i1))
-            objs = tuple(ln.obj for ln in self.lanes[lo:hi + 1] if ln.kind == "vocal")
+            objs = tuple(ln.obj for ln in self.lanes[lo:hi + 1] if ln.kind in ("vocal", "backing"))
             t1 = self._t(sx + dx)
             a, b = sorted((max(0.0, t0), max(0.0, t1)))
             self.selection = (objs, a, b) if b - a > 0.01 and objs else None
@@ -550,7 +550,7 @@ class Timeline(AlbumChart):
         ok, px, py = ev.get_position() if ev else (False, 0, 0)
         both = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK
         if state & both == both and dy:                            # Ctrl+Shift+kółko: wysokość wszystkich torów
-            self.set_heights(base=max(30, min(200, self.base_h + (-10 if dy > 0 else 10))))
+            self.set_heights(base=max(30, min(220, self.base_h + (-10 if dy > 0 else 10))))
             return True
         if ok and px < LABEL_W and not state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK):
             lane = self._lane_at(py)                             # kółko nad nazwą ścieżki = głośność ±0,5 dB

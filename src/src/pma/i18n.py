@@ -1215,3 +1215,29 @@ S["en"].update({'fx_scratches': 'Scratches', 'si_place_drop': 'Scratch → then 
     'si_place_replace': 'Instead of the vocal start – first bars are scratch, then the original'})
 S["pl"]['si_bars_drop'] = 'Dopasowana do zaznaczenia: ok. połowa to skrecz, przejście „tyky tyky”, końcówka wokalu'
 S["en"]['si_bars_drop'] = 'Fitted to the selection: about half is scratch, a “tyky tyky” hand-off, then the vocal ending'
+S["pl"].update({'menu_file': 'Plik', 'menu_edit': 'Edycja', 'menu_recent': 'Ostatnio otwarte',
+    'menu_recent_empty': '(brak)', 'menu_recent_clear': 'Wyczyść listę', 'project_save_as': 'Zapisz jako',
+    'tl_h_xl': 'Wielka'})
+S["en"].update({'menu_file': 'File', 'menu_edit': 'Edit', 'menu_recent': 'Open recent',
+    'menu_recent_empty': '(none)', 'menu_recent_clear': 'Clear list', 'project_save_as': 'Save as',
+    'tl_h_xl': 'Huge'})
+S["pl"]['bk_no_copy'] = 'Podkładu nie da się skopiować na tor wokalu – zaznacz też wokal albo użyj Wycisz / Wytnij'
+S["en"]['bk_no_copy'] = 'The backing cannot be copied onto a vocal lane – select a vocal too, or use Silence / Cut'
+S["pl"].update({'fxm_quick': 'Szybki skrecz', 'fxm_quick_d': 'gotowy wzorzec na bicie → nowa ścieżka',
+    'fxm_intro': 'Skrecz na wejściu wokalu', 'fxm_intro_d': 'zaznacz fragment wokalu → skrecz, potem wokal',
+    'fxm_dj': 'Pulpit DJ', 'fxm_dj_d': 'skreczuj ręcznie lub auto, nagraj jako ścieżkę'})
+S["en"].update({'fxm_quick': 'Quick scratch', 'fxm_quick_d': 'ready pattern on the beat → new track',
+    'fxm_intro': 'Scratch into the vocal', 'fxm_intro_d': 'select part of a vocal → scratch, then the vocal',
+    'fxm_dj': 'DJ booth', 'fxm_dj_d': 'scratch by hand or auto, record as a track'})
+S["pl"]['fx_mastering'] = 'Mastering'
+S["en"]['fx_mastering'] = 'Mastering'
+S["pl"].update({'mdl_title': 'Ręczny – zaznaczony wokal', 'mdl_body': 'Ustawienia tylko dla „{name}”. Podgląd: {d} s od zaznaczenia (albo od kursora).',
+    'mdl_preview_sub': 'Posłuchaj fragmentu z tymi ustawieniami przed zastosowaniem', 'mdl_apply': 'Zastosuj',
+    'mdl_need_track': 'Najpierw kliknij albo zaznacz ścieżkę wokalu', 'mdl_done': 'Ręczny zastosowany do „{name}”',
+    'mdl_menu_d': 'własne suwaki dla zaznaczonego wokalu, z podglądem'})
+S["en"].update({'mdl_title': 'Manual – selected vocal', 'mdl_body': 'Settings only for “{name}”. Preview: {d} s from the selection (or the cursor).',
+    'mdl_preview_sub': 'Hear the part with these settings before applying', 'mdl_apply': 'Apply',
+    'mdl_need_track': 'Click or select a vocal track first', 'mdl_done': 'Manual applied to “{name}”',
+    'mdl_menu_d': 'own sliders for the selected vocal, with preview'})
+S["pl"]['mdl_sub'] = 'Podgląd ▶: {d} s od zaznaczenia (albo od kursora) · ustawienia tylko dla tej ścieżki'
+S["en"]['mdl_sub'] = 'Preview ▶: {d} s from the selection (or the cursor) · settings for this track only'

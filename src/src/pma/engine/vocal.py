@@ -385,6 +385,23 @@ def render_track(path, preset_key, fs_target, manual=None):
     return dry_p, wet_p, len(dry) / fs
 
 
+def render_preview(path, fs_target, manual, a, b, fx):
+    """Podgląd ustawień ręcznych: fragment [a, b) s ścieżki, sucha + efekt (jak w mikserze) -> plik wav."""
+    x, fs = load_vocal(path, fs_target)
+    i0, i1 = int(max(0.0, a) * fs), int(min(len(x) / fs, b) * fs)
+    x = x[i0:max(i0 + fs, i1)]
+    p = get_preset("manual", manual)
+    dry = process_dry(x, fs, p, "preview")
+    wet = render_wet(dry, fs, p, "preview")
+    n = min(len(dry), len(wet))
+    y = (as2d_f32(dry[:n]) + as2d_f32(wet[:n]) * fx_gain(fx)).astype(np.float32)
+    y = np.clip(y, -1.0, 1.0)
+    out = os.path.join(CACHE, "manual_preview.wav")
+    os.makedirs(CACHE, exist_ok=True)
+    atomic_write(out, y, fs, "FLOAT")
+    return out
+
+
 BACKING_LUFS = -18.0    # podkład: ok. 2 dB głośniej niż przetworzony wokal (−20 LUFS) – suwak 0 dB = ten poziom
 
 
@@ -417,6 +434,20 @@ def prepare_backing(path, fs_target):
     L.log(f"podkład {os.path.basename(path)}: {len(x) / fs_target:.1f} s, {lufs:.1f} LUFS -> {BACKING_LUFS:.0f} LUFS "
           f"({g:+.1f} dB)", "ok", tag="vocal")
     return out, len(x) / fs_target
+
+
+def prepare_backing_edit(raw, ops, offset_ms):
+    """Podkład po edycjach z osi czasu (wyciszenia) i przesunięciu -> (plik, fala, sekundy)."""
+    ed = raw
+    if ops:
+        key = hashlib.sha1(json.dumps([raw, os.path.getmtime(raw), ops]).encode()).hexdigest()[:16]
+        ed = os.path.join(os.path.dirname(raw), f"bkedit_{key}.wav")
+        if not os.path.exists(ed):
+            x, fs = _edit_one(raw, ops, {}, 0)
+            atomic_write(ed, x, fs, "FLOAT")
+            L.log(f"podkład: edycje na osi czasu ({len(ops)})", tag="vocal")
+    pk, dur = peaks(ed)
+    return shift_file(ed, offset_ms), pk, dur
 
 
 def shift_file(path, offset_ms):
