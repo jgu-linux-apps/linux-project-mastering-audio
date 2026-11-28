@@ -141,6 +141,11 @@ class MainWindow(Adw.ApplicationWindow):
         else:
             self.vocal.doctor()
 
+    def _smart_clean(self, mode):
+        """Efekty → Smart Cleanup / Repair – wokale (przełącza na zakładkę Wokal)."""
+        self.views.set_visible_child_name("vocal")
+        self.vocal.smart_clean(mode)
+
     def toast(self, text):
         self.toasts.add_toast(Adw.Toast(title=text, timeout=4))
 
@@ -204,7 +209,10 @@ class MainWindow(Adw.ApplicationWindow):
                          ("silence", lambda: v.tl_action("silence")),
                          ("fx-intro", v.scratch_intro_dialog), ("fx-dj", v.dj_booth),
                          ("fx-patterns", v.scratch_dialog), ("fx-manual", v.manual_dialog), ("recent-clear", self._clear_recent),
-                         ("doctor", self.doctor)):
+                         ("doctor", self.doctor), ("sc-both", lambda: self._smart_clean("both")),
+                         ("sc-clean", lambda: self._smart_clean("clean")),
+                         ("sc-repair", lambda: self._smart_clean("repair")),
+                         ("batch", lambda: v.batch_dialog())):
             a = Gio.SimpleAction.new(name, None)
             a.connect("activate", lambda *_a, cb=cb: cb())
             self.add_action(a)
@@ -313,6 +321,9 @@ class MainWindow(Adw.ApplicationWindow):
         item(s2, tr("project_save"), "app.project-save", "document-save-symbolic")
         item(s2, tr("project_save_as") + "…", "win.save-as", "document-save-as-symbolic")
         f.append_section(None, s2)
+        sb = Gio.Menu()
+        item(sb, tr("sb_title") + "…", "win.batch", "view-list-bullet-symbolic", tr("sb_menu_d"))
+        f.append_section(None, sb)
         s3 = Gio.Menu()
         item(s3, tr("quit"), "app.quit", "application-exit-symbolic")
         f.append_section(None, s3)
@@ -355,6 +366,12 @@ class MainWindow(Adw.ApplicationWindow):
             for k, img in self._preset_marks.items():
                 img.set_opacity(1.0 if k == self.vocal.album_preset else 0.0)
         submenu(fx, tr("fx_mastering"), "audio-speakers-symbolic", mrows, on_open=mark)
+        submenu(fx, tr("fx_smartclean"), "edit-clear-all-symbolic", [
+            (tr("scm_both"), "win.sc-both", "starred-symbolic", tr("scm_both_d")),
+            (tr("scm_clean"), "win.sc-clean", "edit-cut-symbolic", tr("scm_clean_d")),
+            (tr("scm_repair"), "win.sc-repair", "applications-engineering-symbolic", tr("scm_repair_d")),
+            Gtk.Separator(),
+            (tr("sb_title") + "…", "win.batch", "view-list-bullet-symbolic", tr("sb_menu_d"))])
         item(fx, tr("dr_title") + "…", "win.doctor", "dialog-information-symbolic", tr("dr_menu_d"))
         bar.append_submenu(tr("fx_menu"), fx)
         return bar

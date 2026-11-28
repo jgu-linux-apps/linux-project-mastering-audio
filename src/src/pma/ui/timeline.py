@@ -243,7 +243,7 @@ class Timeline(AlbumChart):
             return tr["s"], tr["e"]
         s_, e_ = 0.0, lane.duration
         for op in getattr(lane.obj, "ops", []):
-            if op[0] == "trim":
+            if op[0] in ("trim", "clean"):
                 s_, e_ = max(s_, op[1]), min(e_, op[2])
             elif op[0] == "paste":
                 s_, e_ = min(s_, op[4]), max(e_, op[4] + op[3] - op[2])

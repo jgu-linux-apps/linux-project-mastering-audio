@@ -115,6 +115,29 @@ def _pitch(m, fs):
     return detect_pitch(m, fs, hop_s=0.02)
 
 
+def redraw_clips(x, fs, thr, max_s=0.004):
+    """In place: re-draws clipped tops (runs >= 3 samples at |x| >= thr) up to max_s long with a cubic curve
+    through the neighbours. Returns (redrawn, [(channel, start, end) of longer runs – left alone])."""
+    done, long_runs = 0, []
+    for c in range(x.shape[1]):
+        col = x[:, c]
+        for s, e in _clip_runs(col, thr)[:50000]:
+            if e - s > int(fs * max_s):                  # longer than 4 ms – not a peak, leave it
+                long_runs.append((c, s, e))
+                continue
+            k = 4
+            lo, hi = max(0, s - k), min(len(col), e + k)
+            xs = np.r_[np.arange(lo, s), np.arange(e, hi)]
+            if len(xs) < 4:
+                continue
+            y = CubicSpline(xs, col[xs])(np.arange(s, e))
+            sgn = np.sign(col[s])
+            # only extend the top outwards, never pull it in, max +6 dB
+            col[s:e] = sgn * np.clip(np.abs(y), np.abs(col[s:e]), np.abs(col[s:e]) * 2.0)
+            done += 1
+    return done, long_runs
+
+
 def repair(x, fs, a, name=""):
     """Fixes problems the chain cannot hide: clipped tops (cubic re-draw) and an inverted channel."""
     if a.get("silent"):
@@ -124,23 +147,7 @@ def repair(x, fs, a, name=""):
         x[:, 1] = -x[:, 1]
         L.log(f"{name}: smart – inverted channel fixed (corr {a['corr']:.2f})", tag="smart")
     if a.get("clip_runs", 0) >= 1:
-        thr = float(np.abs(x).max()) * 0.995
-        done = 0
-        for c in range(x.shape[1]):
-            col = x[:, c]
-            for s, e in _clip_runs(col, thr)[:50000]:
-                if e - s > int(fs * 0.004):                  # longer than 4 ms – not a peak, leave it
-                    continue
-                k = 4
-                lo, hi = max(0, s - k), min(len(col), e + k)
-                xs = np.r_[np.arange(lo, s), np.arange(e, hi)]
-                if len(xs) < 4:
-                    continue
-                y = CubicSpline(xs, col[xs])(np.arange(s, e))
-                sgn = np.sign(col[s])
-                # only extend the top outwards, never pull it in, max +6 dB
-                col[s:e] = sgn * np.clip(np.abs(y), np.abs(col[s:e]), np.abs(col[s:e]) * 2.0)
-                done += 1
+        done, _long = redraw_clips(x, fs, float(np.abs(x).max()) * 0.995)
         L.log(f"{name}: smart – {done} clipped peaks redrawn", tag="smart")
     return x
 

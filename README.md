@@ -231,6 +231,26 @@ Layout: `src/pma/engine/vocal.py` (vocal mastering, effects, auto-tune, merging)
 true peak, compressor, limiter), `src/pma/engine/export.py` (WAV/MP3/MP4), `src/pma/ui/` (GTK4/libadwaita, themes,
 live GStreamer mixer and A/B player), `tests/` (test track generators).
 
+## Smart Vocal Cleanup & Repair
+
+**Effects → Smart Cleanup & Repair** (all vocals) or right-click a vocal track → *Smart Cleanup & Repair this track*. No settings.
+
+- **Cleanup** – mutes only pure noise: before the first phrase, after the last one and in pauses longer than 1.5 s. Breaths, soft word endings and short (musical) pauses are kept; 0.25 s before and 0.4 s after every phrase stay untouched, fades are placed inside the noise. Quiet intros/ambience (louder than −45 dBFS) and recordings whose pauses are already clean silence are left alone. The reverb/echo of a phrase may ring 1.5 s into a muted pause. Stored as one timeline edit.
+- **Repair** – isolated clicks (≤ 1.5 ms) and short clipped tops are re-drawn in a **copy** in the cache; longer clicks, crackle, heavy clipping and dropouts are only listed with their time so you can listen. No noise reduction, no EQ.
+- One Ctrl+Z (or *Undo* in the report) reverts everything; original files are never written; works with every preset, Manual and Smart Vocal Processing; saved in the project.
+
+## Smart Batch Processing
+
+**File → Smart Batch – many vocals…** (also in Effects → Smart Cleanup & Repair). Choose files (or *Vocals from the project*), click **Start**.
+
+- Each file is analyzed on its own: **singing** → the vocal style chosen in the project, **speech** → Podcast (Rap in a Rap project), **not a vocal** (instrument, finished mix, wide stereo) → Sample, i.e. level only – its sound is not touched. Project vocals keep their own preset.
+- Smart Audio Repair + Smart Vocal Processing 0.23 + Smart Vocal Cleanup (one switch, on by default); the preset's own reverb/echo amount.
+- Results: new WAV 24-bit files in a new `PMA Batch <date>` folder next to the first file (or a folder you choose); nothing is ever overwritten (`(2)` suffix); the report is shown and saved as `PMA Batch report.txt`.
+- **Review**: click a finished file – the whole track plays with **Before / After** (original vs. result, level-matched, in sync – switching never jumps in time) and a position slider.
+- **All together**: the checked vocals play together as in the project (offsets, volumes, with the backing) – Before = originals, After = results, same level-matched switch.
+- **Accept**: checked results go into the project – project vocals are replaced in place (offset, volume, mute and edits kept), new files become new tracks; preset Sample (the processing is already in the file). One Ctrl+Z reverts it.
+- Queue: up to 4 files in parallel, limited by CPU cores and free RAM (long files wait for each other); broken / silent / too-short files are skipped and listed; **Stop** finishes the files in progress and skips the rest.
+
 ## Smart Album Mastering
 
 In **Album → Mastering** choose **Smart (automatic)**. The whole album is analyzed together (tone in six zones –
@@ -265,6 +285,7 @@ the most corrections, what was done to each song and its final LUFS / true peak 
 
 ## Version history
 
+- **0.26.0** (in progress) – **Smart Vocal Cleanup & Smart Audio Repair** (Vocals): automatic, settings-free trimming of noise in silences and safe repair of clicks / short clipping, risky spots reported with times. **Smart Batch Processing**: many vocal files → per-file analysis (singing / speech / not a vocal) and preset choice, repair + cleanup, memory-aware queue, report.
 - **0.25.0** – **Smart Album Mastering**: the album is analyzed as a whole and every song gets its own mastering chain (corrective EQ only where it sticks out from the album, compression only when its dynamics are far off), Reference Track support, per-song notes, plain-language album report.
 - **0.24.2** – breaths are much quieter: turned down before and again after the compressor (the compressor used to lift them almost to the singing level).
 - **0.24.1** – performance: opening a project with 10–20 vocals no longer freezes the computer – pitch detection, loudness, de-esser, compressor and reverb work in small chunks (render peak about 0.4 GB instead of ~3 GB per track, same sound), and the number of parallel renders follows free RAM.

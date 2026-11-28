@@ -625,6 +625,9 @@ def _edit_one(path, ops, sources, which, fs_hint=None):
                 x[b:] = 0
                 if b - f >= 0:
                     x[b - f:b] *= ramp(f, False)
+        elif op[0] == "clean":                            # Smart Cleanup: ("clean", head, tail, [[a, b], ...])
+            from .cleanup import apply_clean
+            apply_clean(x, fs, op, wet=which == 1)
         elif op[0] == "scratch":                          # ("scratch", od, do, bpm, styl, uderzenia[, próbka])
             from .scratch import render_scratch
             a, b = max(0, int(op[1] * fs)), min(len(x), int(op[2] * fs))

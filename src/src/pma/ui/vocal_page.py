@@ -12,6 +12,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 import numpy as np  # noqa: E402
 import soundfile as sf  # noqa: E402
 
+from ..engine import cleanup as CL  # noqa: E402
 from ..engine import scratch as SC  # noqa: E402
 from ..engine import vocal as V  # noqa: E402
 from ..i18n import count, num, plural, tr  # noqa: E402
@@ -35,6 +36,7 @@ class VTrack:
         self.solo = False
         self.offset_ms = 0.0
         self.ops = []                       # edycje z osi czasu (wyciszenia, wklejenia) – czas ścieżki, bez offsetu
+        self.repaired = None                # Smart Repair: naprawiona kopia w cache (oryginał nietknięty)
         self.manual = None                  # własne ustawienia „Ręczny” tej ścieżki (None = wspólne z zakładki)
         self.clips = []                     # osobne klipy (wklejki) na torze tej ścieżki
         self.dry = self.wet = None          # pliki dla miksera (już przesunięte o offset_ms)
@@ -383,6 +385,8 @@ class VocalPage(Gtk.Box):
         add("delete", lambda: self.tl_action("delete") if self.timeline.selection else self._ctx_delete(obj),
             obj is not self.backing)
         add("delete_bk", lambda: self.set_backing(None), obj is self.backing)
+        trk = obj.parent if isinstance(obj, Clip) else obj
+        add("sclean", lambda: self.smart_clean("both", [trk]), trk in self.tracks)
         menu = Gio.Menu()
         edit = Gio.Menu()
         for key, act in (("tl_cut", "cut"), ("tl_copy", "copy"), ("tl_paste", "paste"), ("tl_silence", "silence")):
@@ -393,6 +397,10 @@ class VocalPage(Gtk.Box):
         sc.append(tr("si_title") + "…", "tl.intro")
         sc.append(tr("dj_presets") + "…", "tl.scratch")
         menu.append_section(None, sc)
+        if obj in self.tracks or isinstance(obj, Clip):
+            sm = Gio.Menu()
+            sm.append(tr("sc_ctx"), "tl.sclean")
+            menu.append_section(None, sm)
         rm = Gio.Menu()
         if obj is self.backing:
             rm.append(tr("ctx_delete_bk"), "tl.delete_bk")
@@ -628,6 +636,10 @@ class VocalPage(Gtk.Box):
                     continue                                    # ścieżkę usunięto – pomiń
                 if kind == "offset":
                     self._tl_offset(obj, old)
+                elif kind == "repair":
+                    obj.repaired = old
+                    for o in [obj] + obj.clips:
+                        self._render(o)
                 elif kind == "volume":
                     self._tl_volume(obj, old)
                 elif kind == "fx":
@@ -896,6 +908,195 @@ class VocalPage(Gtk.Box):
         start = tracks.index(sel) if sel in tracks else 0
         items = [dict(name=os.path.basename(t.path), path=t.path, after=t.raw[0] if t.raw else None) for t in tracks]
         DoctorDialog(self.win, self.ex, items, "vocal", start).present()
+
+    def batch_dialog(self, paths=None):
+        """Plik / Efekty → Smart Batch: wiele wokali -> gotowe pliki + raport (oryginały nietknięte)."""
+        from .batch_dialog import BatchDialog
+        d = BatchDialog(self)
+        if paths:
+            d.add_paths(paths)
+        self._batch = d
+        d.present()
+
+    def batch_accept(self, picks):
+        """Smart Batch → Akceptuj. picks: [(źródło, wynik, z_projektu)]. Wokal z projektu zostaje podmieniony
+        w miejscu (przesunięcie, głośność, M/S i edycje zostają – bez „clean”, bo jest już w pliku), plik z dysku
+        – nowa ścieżka. Preset Sample: tylko poziom. Całość = jeden krok Ctrl+Z."""
+        entries, new = [], []
+        for src, out, from_track in picks:
+            old = next((t for t in self.tracks if t.path == src), None) if from_track else None
+            if old is None and len(self.tracks) >= MAX_TRACKS:
+                continue
+            if any(t.path == out for t in self.tracks):
+                continue
+            nt = VTrack(out, "sample")
+            nt.fx = 0
+            if old is not None and not old.clips:
+                for k in ("volume_db", "mute", "offset_ms"):
+                    setattr(nt, k, getattr(old, k))
+                nt.ops = [list(o) for o in old.ops if o[0] != "clean"]
+                i = self.tracks.index(old)
+                self.tracks[i] = nt
+                entries += [("track_del", old, i), ("track_add", nt, None)]
+            else:
+                self.tracks.append(nt)
+                entries.append(("track_add", nt, None))
+            new.append(nt)
+            L.log(f"Smart Batch: {os.path.basename(out)} -> projekt", tag="batch")
+        if not new:
+            return 0
+        if self.fs is None:
+            try:
+                self.fs = sf.info(new[0].path).samplerate
+            except Exception:  # noqa: BLE001
+                self.fs = 48000
+        self._push_undo(("batch", tuple(entries), None) if len(entries) > 1 else entries[0])
+        self._rebuild()
+        for t in new:
+            self._render(t)
+        self._remix()
+        self._update()
+        return len(new)
+
+    # ================================================================ Smart Cleanup + Smart Repair (0.26)
+    def _restore_repaired(self, t):
+        fut = self.ex.submit(CL.repair_path, t.path)
+
+        def done(f):
+            try:
+                t.repaired = f.result()[0]
+            except Exception as e:  # noqa: BLE001
+                L.log(f"{os.path.basename(t.path)}: repair: {e}", "error", tag="smart")
+            if t in self.tracks:
+                for o in [t] + t.clips:
+                    self._render(o)
+            return False
+        fut.add_done_callback(lambda f: GLib.idle_add(done, f))
+
+    def smart_clean(self, mode="both", tracks=None):
+        """Efekty → Smart Cleanup / Repair: bez ustawień. mode: both | clean | repair. tracks=None -> wszystkie.
+        Naprawa – kopia w cache; czyszczenie – jedna edycja „clean” na ścieżkę. Całość = jeden krok Ctrl+Z."""
+        tracks = [t for t in (tracks or self.tracks) if t in self.tracks and not t.error]
+        if not tracks:
+            self.win.toast(tr("dr_no_vocals"))
+            return
+        if getattr(self, "_sc_running", False):
+            self.win.toast(tr("sc_busy"))
+            return
+        self._sc_running = True
+        self.win.toast(tr("sc_working"))
+        res = {}
+
+        def step_repair(t):
+            if mode == "clean":
+                return step_clean(t, None)
+            fut = self.ex.submit(CL.repair_path, t.path)
+            fut.add_done_callback(lambda f: GLib.idle_add(after_repair, t, f))
+
+        def after_repair(t, f):
+            try:
+                out, rep = f.result()
+            except Exception as e:  # noqa: BLE001
+                res[t] = dict(error=str(e))
+                return finish()
+            res[t] = dict(repair=rep, new=out)
+            step_clean(t, out)
+            return False
+
+        def step_clean(t, out):
+            res.setdefault(t, {})
+            if mode == "repair" or any(op[0] == "clean" for op in t.ops):
+                res[t]["already"] = mode != "repair"
+                return finish()
+            fut = self.ex.submit(CL.cleanup_path, out or t.repaired or t.path)
+            fut.add_done_callback(lambda f: GLib.idle_add(after_clean, t, f))
+
+        def after_clean(t, f):
+            try:
+                res[t]["op"], res[t]["clean"] = f.result()
+            except Exception as e:  # noqa: BLE001
+                res[t]["error"] = str(e)
+            finish()
+            return False
+
+        def finish():
+            if len(res) < len(tracks) or any("op" not in r and "error" not in r and not r.get("already")
+                                             and mode != "repair" for r in res.values()):
+                return False
+            self._sc_running = False
+            self._smart_clean_apply(tracks, res)
+            return False
+        for t in tracks:
+            step_repair(t)
+
+    def _smart_clean_apply(self, tracks, res):
+        entries = []
+        for t in tracks:
+            r = res.get(t, {})
+            if r.get("error") or t not in self.tracks:
+                continue
+            new = r.get("new")
+            if new and new != t.repaired:
+                entries.append(("repair", t, t.repaired))
+                t.repaired = new
+                for o in [t] + t.clips:
+                    self._render(o)
+            if r.get("op"):
+                t.ops.append(r["op"])
+                entries.append(("ops", t, None))
+                if not (new and t.raw is None):
+                    self._post(t)
+        if entries:
+            self._push_undo(("batch", tuple(entries), None) if len(entries) > 1 else entries[0])
+            self.timeline.queue_draw()
+        self._smart_clean_report(tracks, res, bool(entries))
+
+    def _smart_clean_report(self, tracks, res, changed):
+        def mmss(t):
+            return f"{int(t // 60)}:{t % 60:04.1f}"
+        lines = []
+        for t in tracks:
+            r = res.get(t, {})
+            name = os.path.basename(t.path)
+            if r.get("error"):
+                lines.append(f"• {name}: {tr('sc_error')}")
+                continue
+            parts = []
+            c = r.get("clean")
+            if r.get("op"):
+                op = r["op"]
+                if op[1] > 0:
+                    parts.append(tr("sc_head", s=op[1]))
+                if c and op[2] < c["dur"]:
+                    parts.append(tr("sc_tail", s=c["dur"] - op[2]))
+                if op[3]:
+                    parts.append(tr("sc_gaps", n=len(op[3])))
+            elif r.get("already"):
+                parts.append(tr("sc_already"))
+            elif c is not None:
+                parts.append(tr("sc_clean_" + ("quiet" if "clean_pauses" in c["notes"] else
+                                                "noisy" if "low_contrast" in c["notes"] else "none")))
+            rep = r.get("repair") or []
+            fixed = {}
+            for x in rep:
+                if x["fixed"]:
+                    fixed[x["kind"]] = fixed.get(x["kind"], 0) + x["n"]
+            for k, n in fixed.items():
+                parts.append(tr("sc_fixed_" + k, n=n))
+            if "repair" in r and not rep:
+                parts.append(tr("sc_no_problems"))
+            lines.append(f"• {name}: " + "; ".join(parts))
+            for x in [x for x in rep if not x["fixed"]][:12]:
+                lines.append(f"    ⚠ {mmss(x['t'])} – {tr('sc_warn_' + x['kind'])}")
+        d = Adw.AlertDialog(heading=tr("sc_title"), body=tr("sc_body") + "\n\n" + "\n".join(lines))
+        d.add_response("ok", tr("sc_ok"))
+        if changed:
+            d.add_response("undo", tr("sc_undo"))
+            d.set_response_appearance("undo", Adw.ResponseAppearance.DESTRUCTIVE)
+        d.set_default_response("ok")
+        d.connect("response", lambda _d, rid: rid == "undo" and self.tl_action("undo"))
+        self._sc_dialog = d
+        d.present(self.win)
 
     def manual_dialog(self):
         """Efekty → Mastering → Ręczny: suwaki dla ZAZNACZONEGO wokalu, z podglądem (jak efekty w Audacity)."""
@@ -1745,10 +1946,19 @@ class VocalPage(Gtk.Box):
         t.dry = t.wet = t.raw = None
         t.error = ""
         self._fill_sub(t)
-        fut = self.ex.submit(V.render_track, t.path, t.preset, self.fs,
+        fut = self.ex.submit(V.render_track, self._src(t), t.preset, self.fs,
                              dict(t.manual or self.manual) if t.preset == "manual" else None)
         fut.add_done_callback(lambda f: GLib.idle_add(self._rendered, t, tok, f))
         self._update()
+
+    @staticmethod
+    def _src(t):
+        """Plik do obróbki: naprawiona kopia (Smart Repair) albo oryginał. Klip bierze kopię swojego toru."""
+        if t.repaired:
+            return t.repaired
+        if isinstance(t, Clip) and t.path == t.parent.path and t.parent.repaired:
+            return t.parent.repaired
+        return t.path
 
     def _rendered(self, t, tok, fut):
         if tok != t.token or t not in self._all():
@@ -2057,7 +2267,7 @@ class VocalPage(Gtk.Box):
         return dict(preset=self.album_preset, manual=dict(self.manual), heights=heights,
                     tracks=[dict(path=t.path, preset=t.preset, volume_db=t.volume_db, fx=t.fx, mute=t.mute,
                                  manual=dict(t.manual) if t.manual else None,
-                                 offset_ms=t.offset_ms, ops=[list(op) for op in t.ops],
+                                 offset_ms=t.offset_ms, ops=[list(op) for op in t.ops], repair=bool(t.repaired),
                                  clips=[dict(path=c.path, preset=c.preset, offset_ms=c.offset_ms,
                                              ops=[list(op) for op in c.ops]) for c in t.clips]) for t in self.tracks],
                     backing=dict(path=b.path, volume_db=b.volume_db, mute=b.mute, in_mix=b.in_mix,
@@ -2103,7 +2313,8 @@ class VocalPage(Gtk.Box):
             if it.get("manual"):
                 t.manual = {**V.MANUAL_DEFAULT, **{k: v for k, v in it["manual"].items() if k in V.MANUAL_DEFAULT}}
             t.offset_ms = float(it.get("offset_ms", 0.0))
-            t.ops = [list(op) for op in it.get("ops", []) if op and op[0] in ("silence", "paste", "scratch", "trim")]
+            t.ops = [list(op) for op in it.get("ops", []) if op and op[0] in ("silence", "paste", "scratch", "trim", "clean")]
+            t._restore_repair = bool(it.get("repair"))
             for cd in it.get("clips", []):
                 if os.path.exists(cd.get("path", "")):
                     c = Clip(t, cd["path"], cd.get("preset") if cd.get("preset") in V.PRESET_ORDER else t.preset)
@@ -2122,5 +2333,8 @@ class VocalPage(Gtk.Box):
                                                      if p in by_path})
         self._rebuild()
         for t in self._all():
-            self._render(t)
+            if getattr(t, "_restore_repair", False):
+                self._restore_repaired(t)                 # kopia z cache (albo policzona od nowa) -> render
+            else:
+                self._render(t)
         self._update()

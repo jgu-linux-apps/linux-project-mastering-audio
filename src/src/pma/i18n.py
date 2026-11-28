@@ -1415,3 +1415,106 @@ S["en"].update({
     'sa_explain': 'Smart only corrects what clearly sticks out from the rest of the album, and only by half the difference – songs keep their character. '
                   'Loudness is matched by the chosen normalization method and the limiter keeps the true-peak ceiling.',
 })
+
+# 0.26 Smart Vocal Cleanup + Smart Audio Repair
+S["pl"].update({
+    'fx_smartclean': 'Smart Cleanup i naprawa', 'scm_both': 'Wyczyść i napraw wokale',
+    'scm_both_d': 'cisza na początku/końcu i w długich przerwach + kliknięcia, przester', 'scm_clean': 'Tylko Smart Cleanup',
+    'scm_clean_d': 'szum w ciszy wyciszony łagodnie, oddechy i końcówki słów zostają',
+    'scm_repair': 'Tylko Smart Repair', 'scm_repair_d': 'kliknięcia, trzaski, krótki przester – na kopii, oryginał nietknięty',
+    'sc_ctx': 'Smart Cleanup i naprawa tej ścieżki', 'sc_busy': 'Smart Cleanup jeszcze pracuje – chwilka',
+    'sc_working': 'Smart Cleanup: analizuję wokale…', 'sc_error': 'nie udało się przeanalizować pliku',
+    'sc_head': 'cisza na początku {s:.1f} s', 'sc_tail': 'cisza na końcu {s:.1f} s',
+    'sc_gaps': 'przerwy między frazami wyciszone: {n}', 'sc_already': 'już wyczyszczona wcześniej',
+    'sc_clean_quiet': 'przerwy są już czystą ciszą – zostawione', 'sc_clean_noisy': 'głos ledwo nad szumem – przerw nie ruszam',
+    'sc_clean_none': 'nic do wyciszenia', 'sc_fixed_click': 'naprawione kliknięcia: {n}',
+    'sc_fixed_clip': 'naprawione krótkie przesterowania: {n}', 'sc_no_problems': 'bez kliknięć i przesteru',
+    'sc_warn_click': 'dłuższe kliknięcie – odsłuchaj (nie ruszane, mogłoby uciąć głoskę)',
+    'sc_warn_crackle': 'seria trzasków / zniekształcenie – odsłuchaj, najlepiej nagrać ponownie',
+    'sc_warn_clip_long': 'mocny przester – nie da się bezpiecznie odtworzyć',
+    'sc_warn_dropout': 'dziura w nagraniu (cyfrowa cisza) – odsłuchaj',
+    'sc_title': 'Smart Cleanup i naprawa', 'sc_ok': 'OK', 'sc_undo': 'Cofnij',
+    'sc_body': 'Oryginalne pliki są nietknięte. Ctrl+Z cofa całość. ⚠ = miejsca do odsłuchania.',
+    'tl_undone_repair': 'Cofnięto naprawę (Smart Repair)',
+})
+S["en"].update({
+    'fx_smartclean': 'Smart Cleanup & Repair', 'scm_both': 'Clean up and repair vocals',
+    'scm_both_d': 'silence at start/end and in long pauses + clicks, clipping', 'scm_clean': 'Smart Cleanup only',
+    'scm_clean_d': 'noise in pauses faded out gently, breaths and word endings kept',
+    'scm_repair': 'Smart Repair only', 'scm_repair_d': 'clicks, crackles, short clipping – on a copy, the original stays',
+    'sc_ctx': 'Smart Cleanup & Repair this track', 'sc_busy': 'Smart Cleanup is still working – a moment',
+    'sc_working': 'Smart Cleanup: analyzing vocals…', 'sc_error': 'the file could not be analyzed',
+    'sc_head': 'silence at the start {s:.1f} s', 'sc_tail': 'silence at the end {s:.1f} s',
+    'sc_gaps': 'pauses between phrases muted: {n}', 'sc_already': 'already cleaned earlier',
+    'sc_clean_quiet': 'pauses are already clean silence – left alone', 'sc_clean_noisy': 'voice barely above the noise – pauses left alone',
+    'sc_clean_none': 'nothing to mute', 'sc_fixed_click': 'clicks repaired: {n}',
+    'sc_fixed_clip': 'short clipping repaired: {n}', 'sc_no_problems': 'no clicks or clipping',
+    'sc_warn_click': 'longer click – listen (left alone, fixing could cut a consonant)',
+    'sc_warn_crackle': 'crackle / distortion – listen, re-recording is best',
+    'sc_warn_clip_long': 'heavy clipping – cannot be restored safely',
+    'sc_warn_dropout': 'dropout (digital silence) – listen',
+    'sc_title': 'Smart Cleanup & Repair', 'sc_ok': 'OK', 'sc_undo': 'Undo',
+    'sc_body': 'Original files are untouched. Ctrl+Z undoes everything. ⚠ = spots to listen to.',
+    'tl_undone_repair': 'Repair undone (Smart Repair)',
+})
+
+# 0.26 Smart Batch Processing
+S["pl"].update({
+    'sb_title': 'Smart Batch – wiele wokali', 'sb_menu_d': 'wiele plików naraz → gotowe wokale + raport, oryginały nietknięte',
+    'sb_intro': 'Wybierz nagrania i kliknij Start. Każdy plik jest analizowany osobno: śpiew dostaje styl wybrany w projekcie, '
+                'mowa – Podcast (w projekcie Rap – Rap), a nagranie, które nie jest wokalem (instrument, gotowy miks), '
+                'tylko wyrównanie poziomu. Wyniki trafiają do nowego folderu jako WAV 24 bit.',
+    'sb_sources': 'Materiały', 'sb_pick': 'Wybierz pliki', 'sb_tracks': 'Wokale z projektu', 'sb_clear': 'Wyczyść listę',
+    'sb_audio': 'Pliki audio', 'sb_clean': 'Smart Cleanup i naprawa',
+    'sb_clean_d': 'cisza/szum w przerwach, kliknięcia i krótki przester – bezpiecznie, bez odszumiania',
+    'sb_out': 'Folder wyników', 'sb_out_auto': 'nowy folder „PMA Batch …” obok pierwszego pliku',
+    'sb_out_change': 'Zmień', 'sb_out_err': 'Nie można zapisać w folderze wyników: {err}',
+    'sb_start': 'Start', 'sb_stop': 'Zatrzymaj', 'sb_auto': 'automatyczny dobór', 'sb_working': 'przetwarzanie…',
+    'sb_progress': '{d} z {n}', 'sb_cancelled': 'zatrzymane – nie przetworzono', 'sb_skipped': 'pominięty',
+    'sb_why_too_short': 'za krótki (poniżej 0,5 s)', 'sb_why_silent': 'sama cisza',
+    'sb_why_unreadable': 'nie da się odczytać pliku (uszkodzony lub nieobsługiwany format)',
+    'sb_kind_singing': 'śpiew', 'sb_kind_speech': 'mowa', 'sb_kind_other': 'nie wokal (bez obróbki)',
+    'sb_kind_track': 'wokal z projektu',
+    'sb_fixed': 'naprawione kliknięcia/przester: {n}',
+    'sb_cleaned': 'wyciszone: początek {head:.1f} s, koniec {tail:.1f} s, przerwy {gaps}',
+    'sb_rep_head': 'SMART BATCH – gotowe {ok} z {n} plików. Oryginały nie zostały zmienione.',
+    'sb_was_cancelled': 'Przetwarzanie zatrzymane – część plików pominięto.', 'sb_time': 'Czas: {s:.0f} s.',
+    'sb_open': 'Otwórz folder z wynikami', 'sb_done': 'Smart Batch: gotowe {ok} z {n}',
+})
+S["en"].update({
+    'sb_title': 'Smart Batch – many vocals', 'sb_menu_d': 'many files at once → finished vocals + report, originals untouched',
+    'sb_intro': 'Choose recordings and click Start. Every file is analyzed on its own: singing gets the style chosen in the '
+                'project, speech – Podcast (Rap in a Rap project), and a recording that is not a vocal (instrument, '
+                'finished mix) only gets its level evened. Results go to a new folder as WAV 24 bit.',
+    'sb_sources': 'Material', 'sb_pick': 'Choose files', 'sb_tracks': 'Vocals from the project', 'sb_clear': 'Clear the list',
+    'sb_audio': 'Audio files', 'sb_clean': 'Smart Cleanup & Repair',
+    'sb_clean_d': 'silence/noise in pauses, clicks and short clipping – safely, no noise reduction',
+    'sb_out': 'Results folder', 'sb_out_auto': 'a new “PMA Batch …” folder next to the first file',
+    'sb_out_change': 'Change', 'sb_out_err': 'Cannot write to the results folder: {err}',
+    'sb_start': 'Start', 'sb_stop': 'Stop', 'sb_auto': 'automatic choice', 'sb_working': 'processing…',
+    'sb_progress': '{d} of {n}', 'sb_cancelled': 'stopped – not processed', 'sb_skipped': 'skipped',
+    'sb_why_too_short': 'too short (under 0.5 s)', 'sb_why_silent': 'silence only',
+    'sb_why_unreadable': 'the file cannot be read (damaged or unsupported format)',
+    'sb_kind_singing': 'singing', 'sb_kind_speech': 'speech', 'sb_kind_other': 'not a vocal (left unprocessed)',
+    'sb_kind_track': 'vocal from the project',
+    'sb_fixed': 'clicks/clipping repaired: {n}',
+    'sb_cleaned': 'muted: start {head:.1f} s, end {tail:.1f} s, pauses {gaps}',
+    'sb_rep_head': 'SMART BATCH – {ok} of {n} files done. Original files were not changed.',
+    'sb_was_cancelled': 'Processing stopped – some files were skipped.', 'sb_time': 'Time: {s:.0f} s.',
+    'sb_open': 'Open the results folder', 'sb_done': 'Smart Batch: {ok} of {n} done',
+})
+
+S["pl"].update({'sb_accept': 'Akceptuj', 'sb_accept_d': 'zaznaczone wyniki do projektu: wokale z projektu podmienione, nowe pliki jako nowe ścieżki (Ctrl+Z cofa)',
+                'sb_take': 'weź do projektu', 'sb_accepted': 'Smart Batch: w projekcie {n} wyników (Ctrl+Z cofa)',
+                'sb_review': 'Kliknij wynik, aby odsłuchać cały utwór: Przed / Po'})
+S["en"].update({'sb_accept': 'Accept', 'sb_accept_d': 'checked results into the project: project vocals replaced, new files as new tracks (Ctrl+Z undoes)',
+                'sb_take': 'take into the project', 'sb_accepted': 'Smart Batch: {n} results in the project (Ctrl+Z undoes)',
+                'sb_review': 'Click a result to listen to the whole track: Before / After'})
+S["pl"]['sb_review_wait'] = 'Odsłuch Przed / Po – dostępny po przetworzeniu (▶ przy wyniku)'
+S["en"]['sb_review_wait'] = 'Before / After listening – available after processing (▶ next to a result)'
+S["pl"]['sb_review'] = 'Odsłuchaj cały utwór: Przed / Po'
+S["en"]['sb_review'] = 'Listen to the whole track: Before / After'
+S["pl"].update({'sb_all': 'Wszystkie razem', 'sb_all_d': 'zaznaczone wokale grane razem (z przesunięciami i podkładem): Przed = oryginały, Po = wyniki',
+                'sb_all_wait': 'przygotowuję odsłuch całości…', 'sb_all_name': 'Wszystkie razem ({n})', 'sb_all_err': 'nie udało się przygotować odsłuchu całości'})
+S["en"].update({'sb_all': 'All together', 'sb_all_d': 'checked vocals played together (with offsets and the backing): Before = originals, After = results',
+                'sb_all_wait': 'preparing the whole-set listening…', 'sb_all_name': 'All together ({n})', 'sb_all_err': 'could not prepare the whole-set listening'})
