@@ -103,6 +103,7 @@ class BatchDialog(Adw.Window):
         rb.append(self.open_btn)
         box.append(rb)
         tv.set_content(Gtk.ScrolledWindow(child=box, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+        tv.add_bottom_bar(self._rv_chart_area())
         tv.add_bottom_bar(self._review_bar())
         self.set_content(tv)
         self.connect("close-request", self._on_close)
@@ -133,14 +134,55 @@ class BatchDialog(Adw.Window):
         self.rv_name.add_css_class("dim-label")
         self.rv_all = Gtk.Button(label=tr("sb_all"), tooltip_text=tr("sb_all_d"))
         self.rv_all.connect("clicked", lambda *_: self.review_all())
-        for w in (self.rv_play, sides, self.rv_pos, self.rv_time, self.rv_all, self.rv_name):
+        self.rv_chart = Gtk.ToggleButton(tooltip_text=tr("ch_ab_tip"))            # 0.28: charts of the A/B pair
+        wc = Gtk.Box(spacing=6)
+        wc.append(Gtk.Image(icon_name="utilities-system-monitor-symbolic"))
+        wc.append(Gtk.Label(label=tr("ch_ab_btn")))
+        self.rv_chart.set_child(wc)
+        self.rv_chart.connect("toggled", self._rv_chart_toggled)
+        for w in (self.rv_play, sides, self.rv_pos, self.rv_time, self.rv_chart, self.rv_all, self.rv_name):
             bar.append(w)
         self.rv_bar = bar
         self._rv_enable(False)
         GLib.timeout_add(200, self._rv_tick)
         return bar
 
+    def _rv_chart_area(self):
+        """Empty revealer above the review bar; the charts panel is built on the first „Wykres” click."""
+        self.rv_panel = None
+        self.rv_chart_sc = Gtk.ScrolledWindow(propagate_natural_height=True, max_content_height=520,
+                                              hscrollbar_policy=Gtk.PolicyType.NEVER)
+        for m in ("start", "end"):
+            getattr(self.rv_chart_sc, f"set_margin_{m}")(10)
+        self.rv_chart_rev = Gtk.Revealer(child=self.rv_chart_sc, transition_type=Gtk.RevealerTransitionType.SLIDE_UP)
+        return self.rv_chart_rev
+
+    def _rv_charts_src(self):
+        """Charts source = what the review player plays; „Wszystkie razem” = mixes, labelled as such."""
+        pa, pb = self.ab.paths or (None, None)
+        mix = getattr(self, "_rv_mix", False)
+        return dict(before=pa, after=pb, mix=mix, before_label=tr("ch_mix_before" if mix else "dr_before"),
+                    after_label=tr("ch_mix_after" if mix else "dr_after"))
+
+    def _rv_charts_update(self, mix):
+        self._rv_mix = mix
+        if self.rv_panel is not None:
+            self.rv_panel.set_sources(self._rv_charts_src())
+
+    def _rv_chart_toggled(self, b):
+        """Charts follow the review player: the heard side is highlighted, the line = real playback position."""
+        on = b.get_active()
+        if on and self.rv_panel is None:
+            from .charts import ChartsPanel
+            self.rv_panel = ChartsPanel(self._rv_charts_src(), embedded=True)
+            self.rv_panel.bind_player(self.ab)
+            self.rv_chart_sc.set_child(self.rv_panel)
+        self.rv_chart_rev.set_reveal_child(on)
+        if self.rv_panel is not None:
+            self.rv_panel.reveal(on)
+
     def _rv_enable(self, on):
+        self.rv_chart.set_sensitive(on)
         for w in (self.rv_play, self.rv_a, self.rv_b, self.rv_pos):
             w.set_sensitive(on)
         n = sum(1 for it in self.items if it.get("res", {}).get("status") == "ok")
@@ -186,6 +228,7 @@ class BatchDialog(Adw.Window):
                 self.page.mixer.stop()
                 self.ab.load(pa, pb, ga, gb)
                 self.ab.set_side("b" if self.rv_b.get_active() else "a")
+                self._rv_charts_update(True)
             except Exception as e:  # noqa: BLE001
                 L.log(f"batch all-together: {e}", "error", tag="batch")
                 self.rv_name.set_label(tr("sb_all_err"))
@@ -218,6 +261,7 @@ class BatchDialog(Adw.Window):
         try:
             self.ab.load(r["path"], r["out"], ga, gb)
             self.ab.set_side("b" if self.rv_b.get_active() else "a")
+            self._rv_charts_update(False)
         except Exception as e:  # noqa: BLE001
             L.log(f"batch A/B: {e}", "error", tag="batch")
             return
@@ -540,6 +584,9 @@ class BatchDialog(Adw.Window):
         if not done:
             return
         reps = [RP.batch_file(i["res"], tr) for i in done]
+        for i, rp in zip(done, reps):                      # 0.28: spectrum of the source vs the processed file
+            if i["res"].get("out") and os.path.exists(i["res"]["out"]):
+                rp["charts"] = dict(before=i["res"]["path"], after=i["res"]["out"])
         start = done.index(it) if it in done else 0
 
         def take(n, on):
@@ -554,6 +601,8 @@ class BatchDialog(Adw.Window):
         Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(self.out_used).get_uri(), None)
 
     def _on_close(self, *_):
+        if self.rv_panel is not None:
+            self.rv_panel.unbind()
         self.ab.stop()
         if self.running:                  # zamknięcie okna zatrzymuje kolejkę (bieżące pliki dokończą się w tle)
             self.stop()

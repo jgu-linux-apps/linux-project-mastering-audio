@@ -717,13 +717,13 @@ S["en"].update({
 S["pl"].update({
     'tl_undone_ops': 'Cofnięto ostatnią edycję',
     'tl_undone_offset': 'Cofnięto przesunięcie ścieżki',
-    'tl_undone_volume': 'Cofnięto zmianę głośności',
+    'tl_undone_volume': 'Cofnięto zmianę głośności', 'tl_undone_preset': 'Cofnięto zmianę presetu',
     'tl_undone_mute': 'Cofnięto wyciszenie',
 })
 S["en"].update({
     'tl_undone_ops': 'Last edit undone',
     'tl_undone_offset': 'Track move undone',
-    'tl_undone_volume': 'Volume change undone',
+    'tl_undone_volume': 'Volume change undone', 'tl_undone_preset': 'Preset change undone',
     'tl_undone_mute': 'Mute undone',
 })
 
@@ -1870,13 +1870,13 @@ S["en"].update({'rp_job_analyze': 'SMART: analyzing vocals {d} of {n}', 'rp_job_
                 'rp_job_report': 'SMART report: {d} of {n}', 'rp_still': 'SMART is still working: {d} of {n} – progress in the bottom bar'})
 # 0.27 Redo
 S["pl"].update({'tl_redo': 'Ponów', 'tl_nothing_redo': 'Nie ma czego ponowić', 'tl_redone_ops': 'Ponowiono edycję',
-                'tl_redone_offset': 'Ponowiono przesunięcie ścieżki', 'tl_redone_volume': 'Ponowiono zmianę głośności',
+                'tl_redone_offset': 'Ponowiono przesunięcie ścieżki', 'tl_redone_volume': 'Ponowiono zmianę głośności', 'tl_redone_preset': 'Ponowiono zmianę presetu',
                 'tl_redone_mute': 'Ponowiono wyciszenie', 'tl_redone_solo': 'Ponowiono solo',
                 'tl_redone_fx': 'Ponowiono zmianę pogłosu / echa', 'tl_redone_track_add': 'Ponowiono dodanie ścieżki',
                 'tl_redone_track_del': 'Ponowiono usunięcie ścieżki', 'tl_redone_repair': 'Ponowiono naprawę (Smart Repair)',
                 'tl_redone_smart_off': 'Ponowiono zmianę SMART'})
 S["en"].update({'tl_redo': 'Redo', 'tl_nothing_redo': 'Nothing to redo', 'tl_redone_ops': 'Edit redone',
-                'tl_redone_offset': 'Track move redone', 'tl_redone_volume': 'Volume change redone',
+                'tl_redone_offset': 'Track move redone', 'tl_redone_volume': 'Volume change redone', 'tl_redone_preset': 'Preset change redone',
                 'tl_redone_mute': 'Mute redone', 'tl_redone_solo': 'Solo redone',
                 'tl_redone_fx': 'Reverb / echo change redone', 'tl_redone_track_add': 'Track addition redone',
                 'tl_redone_track_del': 'Track deletion redone', 'tl_redone_repair': 'Repair redone (Smart Repair)',
@@ -2077,3 +2077,135 @@ S["pl"].update({'rm4_glue': 'Delikatne klejenie {r}:1, wolny atak – transjenty
 S["en"].update({'rm4_glue': 'Gentle glue {r}:1, slow attack – transients kept (the song’s dynamics are uneven: crest {d:+.1f} dB vs the reference)'})
 S["pl"].update({'rm4_halved_r': '– złagodzone z {r}:1, bo pełna siła za bardzo spłaszczała dynamikę'})
 S["en"].update({'rm4_halved_r': '– softened from {r}:1, the full strength flattened the dynamics too much'})
+
+# 0.28 – SMART REPORT charts
+S["pl"].update({
+    'ch_show': 'Pokaż wykresy', 'ch_hide': 'Ukryj wykresy', 'ch_tab_spectrum': 'Widmo',
+    'ch_spec_title': 'Widmo częstotliwości (pasma 1/3 oktawy, uśrednione z całego utworu)',
+    'ch_bass': 'BAS', 'ch_mid': 'ŚRODEK', 'ch_high': 'GÓRA', 'ch_ref': 'Referencja',
+    'ch_measuring': 'Pomiar widma…', 'ch_no_data': 'Brak danych do wykresu.',
+    'ch_err': 'Nie udało się odczytać: {names}.',
+    'ch_note_match': 'Krzywe wyrównane do tej samej głośności tylko do oglądania – eksport się nie zmienia. '
+                     'Wszystkie krzywe mierzone tą samą metodą, jedna wspólna skala dB.',
+    'ch_note_ref': 'Referencja to inny utwór: pokazuje kierunek barwy, nie ocenę. Identyczna krzywa nie oznacza '
+                   'lepszego masteringu – liczy się odsłuch.',
+    'ch_note_short': 'Bardzo krótki materiał – uśrednione widmo jest mniej stabilne.',
+    'ch_note_rate': 'Pliki mają różną częstotliwość próbkowania – góra pasma jest porównywalna tylko do niższej z nich.',
+    'ch_note_silent': 'Jeden z plików jest cichy – jego krzywa nie jest wiarygodna.',
+})
+S["en"].update({
+    'ch_show': 'Show charts', 'ch_hide': 'Hide charts', 'ch_tab_spectrum': 'Spectrum',
+    'ch_spec_title': 'Frequency spectrum (1/3-octave bands, averaged over the whole song)',
+    'ch_bass': 'BASS', 'ch_mid': 'MID', 'ch_high': 'HIGH', 'ch_ref': 'Reference',
+    'ch_measuring': 'Measuring the spectrum…', 'ch_no_data': 'No data for the chart.',
+    'ch_err': 'Could not read: {names}.',
+    'ch_note_match': 'Curves are loudness-matched for viewing only – the export does not change. '
+                     'All curves use the same method and one shared dB scale.',
+    'ch_note_ref': 'The reference is another song: it shows a tonal direction, not a score. An identical curve does '
+                   'not mean a better master – listening decides.',
+    'ch_note_short': 'Very short material – the averaged spectrum is less stable.',
+    'ch_note_rate': 'Files have different sample rates – the top end is comparable only up to the lower one.',
+    'ch_note_silent': 'One of the files is silent – its curve is not reliable.',
+})
+S["pl"]['ch_song'] = 'Utwór'
+S["en"]['ch_song'] = 'Song'
+S["pl"].update({
+    'ch_tab_spectrum_t': 'Widmo częstotliwości (pasma 1/3 oktawy, uśrednione z całego utworu)',
+    'ch_tab_wave': 'Fala', 'ch_tab_wave_t': 'Przebieg sygnału w czasie – amplituda (to nie jest widmo)',
+    'ch_tab_dynamics': 'Dynamika', 'ch_tab_dynamics_t': 'Głośność krótkookresowa (okno 3 s) w czasie',
+    'ch_tab_stereo': 'Stereo', 'ch_tab_stereo_t': 'Korelacja kanałów L/P w czasie (co sekundę)',
+    'ch_tab_loudness': 'Głośność', 'ch_tab_loudness_t': 'Parametry głośności (EBU R128)',
+    'ch_delta': 'Zmiana',
+    'ch_m_lufs': 'Głośność zintegrowana', 'ch_m_tp': 'True Peak', 'ch_m_lra': 'Zakres głośności (LRA)',
+    'ch_m_crest': 'Crest (szczyt – głośne fragmenty)', 'ch_m_width': 'Szerokość stereo (udział sygnału bocznego)',
+    'ch_m_corr': 'Korelacja L/P (średnia)', 'ch_m_corr_min': 'Korelacja L/P (najniższa)',
+    'ch_m_monoloss': 'Spadek poziomu po zsumowaniu do mono',
+    'ch_dyn_kept': 'Dynamika zachowana (crest i LRA zmieniły się najwyżej o 1 dB).',
+    'ch_dyn_limited': 'Dynamika ograniczona – mniejszy crest lub LRA niż przed obróbką.',
+    'ch_dyn_changed': 'Dynamika zmieniona – większy crest lub LRA niż przed obróbką.',
+    'ch_st_mono': 'Materiał mono – brak danych stereo do pokazania.',
+    'ch_st_monoloss': 'po zsumowaniu do mono poziom spada o {v} dB – możliwy problem z kompatybilnością mono.',
+    'ch_st_negcorr': 'korelacja spada do {v} – fragmenty w przeciwfazie mogą znikać w mono.',
+    'ch_target': 'Cel eksportu (ustawienie, nie pomiar): {lufs}, sufit {tp}.',
+    'ch_note_wave': 'Kolumny pokazują najwyższą i najniższą próbkę w każdym fragmencie (jaśniejszy środek = RMS). '
+                    'Czerwony znacznik u góry = próbki na pełnej skali (0 dBFS).',
+    'ch_note_dyn': 'Przerywana linia = głośność zintegrowana pliku. Krzywe i liczby z pomiaru, bez wyrównania głośności.',
+    'ch_note_stereo': 'Szersze stereo nie znaczy lepsze – liczy się zgodność z mono i zamiar aranżacji.',
+    'ch_note_loud': 'Wartości zmierzone w plikach. Cel eksportu pokazany osobno.',
+})
+S["en"].update({
+    'ch_tab_spectrum_t': 'Frequency spectrum (1/3-octave bands, averaged over the whole song)',
+    'ch_tab_wave': 'Waveform', 'ch_tab_wave_t': 'Signal over time – amplitude (this is not a spectrum)',
+    'ch_tab_dynamics': 'Dynamics', 'ch_tab_dynamics_t': 'Short-term loudness (3 s window) over time',
+    'ch_tab_stereo': 'Stereo', 'ch_tab_stereo_t': 'L/R correlation over time (every second)',
+    'ch_tab_loudness': 'Loudness', 'ch_tab_loudness_t': 'Loudness values (EBU R128)',
+    'ch_delta': 'Change',
+    'ch_m_lufs': 'Integrated loudness', 'ch_m_tp': 'True Peak', 'ch_m_lra': 'Loudness range (LRA)',
+    'ch_m_crest': 'Crest (peak – loud parts)', 'ch_m_width': 'Stereo width (share of the side signal)',
+    'ch_m_corr': 'L/R correlation (mean)', 'ch_m_corr_min': 'L/R correlation (lowest)',
+    'ch_m_monoloss': 'Level drop when summed to mono',
+    'ch_dyn_kept': 'Dynamics preserved (crest and LRA changed by 1 dB at most).',
+    'ch_dyn_limited': 'Dynamics limited – lower crest or LRA than before processing.',
+    'ch_dyn_changed': 'Dynamics changed – higher crest or LRA than before processing.',
+    'ch_st_mono': 'Mono material – no stereo data to show.',
+    'ch_st_monoloss': 'summed to mono the level drops by {v} dB – possible mono compatibility problem.',
+    'ch_st_negcorr': 'correlation drops to {v} – parts in opposite phase may vanish in mono.',
+    'ch_target': 'Export target (a setting, not a measurement): {lufs}, ceiling {tp}.',
+    'ch_note_wave': 'Columns show the highest and lowest sample of each slice (lighter core = RMS). '
+                    'Red mark at the top = samples at full scale (0 dBFS).',
+    'ch_note_dyn': 'Dashed line = integrated loudness of the file. Curves and values as measured, not loudness-matched.',
+    'ch_note_stereo': 'Wider stereo is not better by itself – mono compatibility and the arrangement matter.',
+    'ch_note_loud': 'Values measured in the files. The export target is shown separately.',
+})
+S["pl"]['ch_more'] = 'Więcej widoków:'
+S["en"]['ch_more'] = 'More views:'
+S["pl"].update({
+    'ch_ab_btn': 'Wykres', 'ch_ab_tip': 'Wykresy słuchanego materiału – podświetlona wersja = ta, którą słyszysz',
+    'ch_ab_heard': 'Słuchasz: {name} · {state}', 'ch_ab_playing': 'odtwarzanie', 'ch_ab_paused': 'zatrzymane',
+    'ch_ab_avg': 'Widmo i tabele opisują cały plik (uśrednione). Pionowa linia na Fali, Dynamice i Stereo '
+                 '= rzeczywista pozycja odtwarzania.',
+})
+S["en"].update({
+    'ch_ab_btn': 'Chart', 'ch_ab_tip': 'Charts of the material you listen to – the highlighted version is the one you hear',
+    'ch_ab_heard': 'Listening to: {name} · {state}', 'ch_ab_playing': 'playing', 'ch_ab_paused': 'stopped',
+    'ch_ab_avg': 'Spectrum and tables describe the whole file (averaged). The vertical line on Waveform, Dynamics and '
+                 'Stereo = the real playback position.',
+})
+S["pl"].update({
+    'ch_measuring_first': 'Pierwszy pomiar: {names} – liczony raz w tle, potem z pamięci podręcznej. Możesz dalej słuchać.',
+    'ch_note_mix': 'Wykres pokazuje MIKS wszystkich zaznaczonych wokali (tak jak go słychać), nie pojedynczy plik.',
+    'ch_ab_lost': 'Odtwarzacz zgłosił błąd – wykres przestał śledzić odsłuch.',
+    'ch_mix_before': 'Przed (miks)', 'ch_mix_after': 'Po (miks)',
+})
+S["en"].update({
+    'ch_measuring_first': 'First measurement: {names} – done once in the background, then from the cache. You can keep listening.',
+    'ch_note_mix': 'The chart shows the MIX of all selected vocals (as you hear it), not a single file.',
+    'ch_ab_lost': 'The player reported an error – the chart stopped following playback.',
+    'ch_mix_before': 'Before (mix)', 'ch_mix_after': 'After (mix)',
+})
+S["pl"].update({
+    'rm_adv_tone_ok': 'Barwa jest już blisko referencji – tu nie ma czego poprawiać.',
+    'rm_adv_tone': 'Barwa wciąż różni się w strefach: {zones}. SMART koryguje najwyżej ±2,5 dB na strefę i tylko '
+                   'pewne różnice – większą popraw w miksie (EQ) albo sprawdź, czy referencja pasuje gatunkiem.',
+    'rm_adv_dyn_more': 'Główna różnica to dynamika: Twój utwór jest bardziej dynamiczny (LRA {a} LU, referencja {r} LU). '
+                       'SMART celowo nie ściska dynamiki automatycznie. Co możesz zrobić: jeśli ta dynamika jest '
+                       'zamierzona – nic, zostaw tak. Jeśli chcesz brzmieć bardziej jak referencja – wybierz mocniejszy '
+                       'mastering („Nowoczesny” albo „Mocny”), uruchom dopasowanie ponownie i porównaj odsłuchem Przed/Po.',
+    'rm_adv_dyn_less': 'Główna różnica to dynamika: Twój utwór jest mniej dynamiczny (LRA {a} LU, referencja {r} LU). '
+                       'Ściśniętej dynamiki nie da się odzyskać w masteringu – to kwestia miksu (mniej kompresji). '
+                       'Możesz wybrać łagodniejszy mastering („Delikatny” albo „Bez masteringu”).',
+    'rm_adv_stereo': 'Stereo różni się od referencji – SMART zmienia szerokość tylko lekko; dużą różnicę popraw w miksie.',
+})
+S["en"].update({
+    'rm_adv_tone_ok': 'The tone is already close to the reference – nothing to correct here.',
+    'rm_adv_tone': 'The tone still differs in: {zones}. SMART corrects at most ±2.5 dB per zone and only trusted '
+                   'differences – fix a larger one in the mix (EQ) or check that the reference fits the genre.',
+    'rm_adv_dyn_more': 'The main difference is dynamics: your song is more dynamic (LRA {a} LU, reference {r} LU). '
+                       'SMART deliberately does not squeeze dynamics automatically. What you can do: if this dynamic range '
+                       'is intended – nothing, keep it. To sound more like the reference – choose a stronger mastering '
+                       '(“Modern” or “Punchy”), run matching again and compare Before/After by ear.',
+    'rm_adv_dyn_less': 'The main difference is dynamics: your song is less dynamic (LRA {a} LU, reference {r} LU). '
+                       'Squeezed dynamics cannot be restored in mastering – it is a mix matter (less compression). '
+                       'You can choose a gentler mastering (“Gentle” or “No mastering”).',
+    'rm_adv_stereo': 'Stereo differs from the reference – SMART changes width only slightly; fix a large difference in the mix.',
+})

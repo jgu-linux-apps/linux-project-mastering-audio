@@ -323,6 +323,21 @@ class AlbumPage(Gtk.Box):
                 grid.attach(v, c, r, 1, 1)
                 self.ab_vals[side + key] = v
         card.append(grid)
+        # 0.28: „Wykres” – the same charts as in SMART REPORT, following this A/B player (heard side + position)
+        self.ab_chart_btn = Gtk.ToggleButton(halign=Gtk.Align.START, tooltip_text=tr("ch_ab_tip"))
+        for m in ("start", "end", "bottom"):
+            getattr(self.ab_chart_btn, f"set_margin_{m}")(12)
+        wc = Gtk.Box(spacing=6)
+        wc.append(Gtk.Image(icon_name="utilities-system-monitor-symbolic"))
+        wc.append(Gtk.Label(label=tr("ch_ab_btn")))
+        self.ab_chart_btn.set_child(wc)
+        self.ab_chart_btn.connect("toggled", self._ab_chart_toggled)
+        card.append(self.ab_chart_btn)
+        self.ab_chart_panel = None
+        self.ab_chart_rev = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
+        for m in ("start", "end", "bottom"):
+            getattr(self.ab_chart_rev, f"set_margin_{m}")(12)
+        card.append(self.ab_chart_rev)
         self.ab_info = Gtk.Label(xalign=0, wrap=True)
         self.ab_info.add_css_class("caption")
         self.ab_info.add_css_class("dim-label")
@@ -629,6 +644,8 @@ class AlbumPage(Gtk.Box):
                     reps.append(RP.reference_analysis(os.path.basename(t.path), None, ref, None, tr, rn, error=a))
                 else:
                     reps.append(RP.reference_analysis(os.path.basename(t.path), a, ref, RM.compare(a, ref), tr, rn))
+                    reps[-1]["charts"] = dict(before=t.fixed or t.path, ref=self.ref_path,
+                                              before_label=tr("ch_song"), target=self._chart_target())
             from .smart_report import SmartReport
             SmartReport(self.win, reps, title=tr("rm_title")).present()
             return False
@@ -684,6 +701,11 @@ class AlbumPage(Gtk.Box):
             return dict(a=t.fixed or t.path, b=m["copy"], a_lufs=m["before"]["lufs"], b_lufs=m["after"]["lufs"],
                         a_label=tr("rm_before"), b_label=tr("rm_after"))
         reps = [RP.reference_match(os.path.basename(t.path), self._rm[t], ref, tr, rn, listen(t)) for t in order]
+        for t, rp in zip(order, reps):                     # 0.28: spectrum Before / After / Reference
+            m = self._rm[t]
+            rp["charts"] = dict(before=t.fixed or t.path, after=m.get("copy"), ref=self.ref_path,
+                                before_label=tr("rm_before"), after_label=tr("rm_after"),
+                                target=self._chart_target())
         profs = [self._rm[t]["before"] for t in order if "before" in self._rm[t]]
         if profs:
             cm, wm = float(np.mean([a["crest"] for a in profs])), float(np.mean([a["width"]["mid"] for a in profs]))
@@ -782,8 +804,27 @@ class AlbumPage(Gtk.Box):
             self._rebuild()
             self._update()
 
+    def _ab_chart_toggled(self, b):
+        on = b.get_active()
+        if on and self.ab_chart_panel is None:
+            from .charts import ChartsPanel
+            pa, pb = self.ab.paths or (None, None)
+            self.ab_chart_panel = ChartsPanel(dict(before=pa, after=pb, before_label=tr("ab_a"),
+                                                   after_label=tr("ab_b"), target=self._chart_target()),
+                                              embedded=True)
+            self.ab_chart_rev.set_child(self.ab_chart_panel)
+        if self.ab_chart_panel is not None:
+            if on:
+                self.ab_chart_panel.bind_player(self.ab)
+            else:
+                self.ab_chart_panel.unbind()
+            self.ab_chart_panel.reveal(on)
+        self.ab_chart_rev.set_reveal_child(on)
+
     def clear(self):
         if not self.busy:
+            if getattr(self, "ab_chart_btn", None) is not None:
+                self.ab_chart_btn.set_active(False)          # project closed -> charts + their timer released
             self.tracks = []
             self.results = None
             self.ab.stop()
@@ -841,6 +882,13 @@ class AlbumPage(Gtk.Box):
             t.fixed, t.recipe = out, rec
             self._doctor_reanalyze(t)
         return False
+
+    def _chart_target(self):
+        """Export target of the album (setting) for the charts' Loudness tab."""
+        try:
+            return dict(lufs=N.target_value(self._target(), self._manual()), tp=N.ceiling(self._target(), self._manual()))
+        except Exception:  # noqa: BLE001
+            return None
 
     def _target(self):
         return N.TARGET_ORDER[self.target_row.get_selected()]

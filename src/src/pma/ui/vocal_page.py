@@ -88,6 +88,25 @@ class Backing:
         self.error = ""
 
 
+_PRESET_CSS = []
+
+
+def _preset_pop_css():
+    """Mała, zwarta lista presetów przy torze (jak menu kontekstowe, nie jak karta)."""
+    if _PRESET_CSS:
+        return
+    css = Gtk.CssProvider()
+    css.load_from_data(b"""
+    popover.pma-preset-pop > contents { padding: 4px; min-width: 150px; }
+    popover.pma-preset-pop list { background: transparent; }
+    popover.pma-preset-pop row { min-height: 0; padding: 3px 8px; border-radius: 6px; }
+    popover.pma-preset-pop label { font-size: 9pt; font-weight: normal; letter-spacing: 0; }
+    """, -1)
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 10)
+    _PRESET_CSS.append(css)
+
+
 class VocalPage(Gtk.Box):
     def __init__(self, win, executor):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
@@ -97,6 +116,7 @@ class VocalPage(Gtk.Box):
         self.backing = None
         self._offset_src = {}
         self.clipboard = None              # (ścieżka źródłowa, od, do) – sekundy czasu ścieżki
+        self._preset_batch = None          # kafelek presetu: zmiany wszystkich ścieżek = jedno cofnięcie
         self._quiet = 0                    # >0: zmiana z osi czasu / cofania – suwak nie zapisuje jej drugi raz
         self._pend = {}                    # (rodzaj, id) -> (obiekt, wartość przed zmianą, timer)
         self._redo = []                    # entries that restore undone states (Ctrl+Shift+Z / Ctrl+Y)
@@ -319,6 +339,8 @@ class VocalPage(Gtk.Box):
                                  on_mute=self._tl_mute, on_solo=self._tl_solo)
         self.timeline.on_commit = lambda kind, obj, old: self._push_undo((kind, obj, old))
         self.timeline.on_context = self._tl_context
+        self.timeline.on_preset = self._tl_preset
+        self.timeline.preset_label = lambda t: tr("vp_" + t.preset) if t.preset in V.PRESET_ORDER else ""
         self.timeline.on_heights = lambda: None
         self.timeline.on_trim = lambda t, a, b: t in self._all() and self._edit(t, ["trim", a, b])
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -1018,6 +1040,7 @@ class VocalPage(Gtk.Box):
             r = dict(res.get(t, {}))
             hist = tr("rp_hist_same") if r.get("unchanged") else None
             rp = RP.cleanup_repair(os.path.basename(t.path), r, tr, hist)
+            rp["charts"] = dict(before=t.path, after=t.repaired if t.repaired and os.path.exists(t.repaired) else None)
             if r.get("unchanged") and rp["status"] in ("done", "nothing"):
                 rp["status"] = "unchanged"
             reps.append(rp)
@@ -1125,6 +1148,7 @@ class VocalPage(Gtk.Box):
                 c = dict(error=d.get("clean_error", "?"))
             doc = d["doctor"][1] if "doctor" in d else None
             reps.append(RP.vocal_plan(os.path.basename(t.path), d.get("smart"), c if "clean" in d else None, doc, tr))
+            reps[-1]["charts"] = dict(before=self._src(t), after=t.dry if t.dry and os.path.exists(t.dry) else None)
             self.win.assistant_note("smart", t.path, preset=t.preset, smart_off=t.smart_off, score=reps[-1].get("score"))
             if doc is not None:
                 self.win.assistant_note("doctor:vocal", t.path)
@@ -1212,6 +1236,8 @@ class VocalPage(Gtk.Box):
                     and prev.get("smart_off") == t.smart_off)
             hist = tr("rp_hist_same") if same else (tr("rp_hist_changed") if prev else None)
             rp = RP.vocal_smart(d, tr, hist)
+            rp["charts"] = dict(before=self._src(t), after=t.dry if t.dry and os.path.exists(t.dry) else None,
+                                after_label=tr("vp_" + t.preset) if t.preset in V.PRESET_ORDER else None)
             if same:
                 rp["status"] = "unchanged"
             reps.append(rp)
@@ -1609,12 +1635,14 @@ class VocalPage(Gtk.Box):
         replaced (no recomputation), so undo -> redo -> undo walks between identical states."""
         kind, obj, old = entry
         if kind == "batch":                                             # several changes at once -> all of them
-            inv = []
+            inv, keys = [], set()
             for e in reversed(obj):
                 r = self._revert(e)
                 if r is not None:
                     inv.append(r[0])
-            return (("batch", tuple(reversed(inv)), None), "ops") if inv else None
+                    keys.add(r[1])
+            key = keys.pop() if len(keys) == 1 else "ops"
+            return (("batch", tuple(reversed(inv)), None), key) if inv else None
         if kind == "offsets":                                           # whole group moved
             live = [(o, prev) for o, prev in obj if o is self.backing or o in self._all()]
             if not live:
@@ -1673,6 +1701,21 @@ class VocalPage(Gtk.Box):
                 c.parent.clips.append(c)
             self._clips_changed()
             return ("clip_add", live, None), "ops"
+        if kind == "preset":                                            # preset of a track (+ its effect amount)
+            if obj not in self.tracks or "dd" not in obj.w:
+                return None
+            cur = (obj.preset, obj.fx)
+            key, fx = old
+            self._quiet += 1
+            try:
+                obj.w["dd"].set_selected(V.PRESET_ORDER.index(key))     # -> _on_track_preset (render), no new entry
+                if obj.fx != fx:
+                    obj.fx = fx
+                    obj.w["fx"].set_value(fx)
+            finally:
+                self._quiet -= 1
+            L.log(f"{os.path.basename(obj.path)}: cofnięto/ponowiono (preset -> {key})", tag="edit")
+            return ("preset", obj, cur), "preset"
         if kind not in self._VAL_ATTR or (obj is not self.backing and obj not in self._all()):
             return None                                                 # track removed – skip
         cur = getattr(obj, self._VAL_ATTR[kind])
@@ -2278,15 +2321,57 @@ class VocalPage(Gtk.Box):
             return
         self.album_preset = key
         self._manual_visible()
-        for t in self.tracks:
-            if t.preset != key:
-                t.w["dd"].set_selected(V.PRESET_ORDER.index(key))   # wywoła _on_track_preset
+        self._preset_batch = []
+        try:
+            for t in self.tracks:
+                if t.preset != key:
+                    t.w["dd"].set_selected(V.PRESET_ORDER.index(key))   # wywoła _on_track_preset
+        finally:
+            batch, self._preset_batch = self._preset_batch, None
+        if batch:                                          # kafelek = jedna zmiana do cofnięcia
+            self._push_undo(batch[0] if len(batch) == 1 else ("batch", tuple(batch), None))
+
+    def _tl_preset(self, t, rect):
+        """Pigułka presetu przy torze: lista presetów, wybór = to samo co lista na karcie ścieżki."""
+        if "dd" not in getattr(t, "w", {}):
+            return
+        pop = Gtk.Popover(has_arrow=True)
+        pop.set_parent(self.timeline)
+        rx, ry, rw, rh = rect
+        r = Gdk.Rectangle()
+        r.x, r.y, r.width, r.height = int(rx), int(ry), int(rw), int(rh)
+        pop.set_pointing_to(r)
+        _preset_pop_css()
+        pop.add_css_class("pma-preset-pop")
+        lb = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        for k in V.PRESET_ORDER:
+            row = Gtk.Box(spacing=6)
+            ic = Gtk.Image.new_from_icon_name("object-select-symbolic") if k == t.preset else Gtk.Image()
+            ic.set_pixel_size(12)
+            row.append(ic)
+            row.append(Gtk.Label(label=tr("vp_" + k), xalign=0, hexpand=True))
+            lb.append(row)
+
+        def picked(_lb, rw_):
+            pop.popdown()
+            t.w["dd"].set_selected(rw_.get_index())       # -> _on_track_preset (render, undo jak z karty)
+        lb.connect("row-activated", picked)
+        pop.set_child(lb)
+        pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
+        pop.popup()
 
     def _on_track_preset(self, dd, _p, t):
         key = V.PRESET_ORDER[dd.get_selected()]
         if key == t.preset:
             return
+        entry = ("preset", t, (t.preset, t.fx))
+        if not self._quiet:
+            if self._preset_batch is not None:
+                self._preset_batch.append(entry)
+            else:
+                self._push_undo(entry)
         t.preset = key
+        self.timeline.queue_draw()
         L.log(f"{os.path.basename(t.path)}: opcja -> {key}", tag="ui")
         t.fx = V.get_preset(key, self.manual).fx_default
         t.w["fx"].set_value(t.fx)

@@ -36,6 +36,8 @@ class Timeline(AlbumChart):
     def __init__(self, on_offset, on_seek, on_action=None, on_volume=None, on_mute=None, on_solo=None):
         super().__init__()
         self.on_mute, self.on_solo = on_mute, on_solo
+        self.on_preset = None            # (obiekt ścieżki, prostokąt pigułki) – zmiana presetu przy torze
+        self.preset_label = None         # obiekt -> nazwa presetu (None = bez pigułki)
         self.on_trim = None              # (ścieżka, od, do) – przycięcie klipu za krawędź
         self.base_h, self.focus_mode, self.custom_h = 80, False, {}   # wysokości torów (px)
         self.on_heights = None
@@ -207,6 +209,40 @@ class Timeline(AlbumChart):
         rx, ry, rw, rh = self._mute_rect(i)
         return rx - rw - 4, ry, rw, rh                          # S na lewo od M
 
+    def _preset_rect(self, i):
+        y, LH = self._row_y(i), self._h(i)
+        if LH < 52:
+            return None
+        kx, _ky = self._knob_xy(i)
+        return 6, min(y + LH / 2 + 18, y + LH - 18), kx - KNOB_R - 12, 15
+
+    def _preset_hit(self, x, y):
+        lane = self._lane_at(y)
+        if not lane or lane.kind != "vocal" or not getattr(lane.obj, "preset", None) or not self.preset_label:
+            return None
+        r = self._preset_rect(self.lanes.index(lane))
+        return (lane, r) if r and r[0] <= x <= r[0] + r[2] and r[1] - 1 <= y <= r[1] + r[3] + 1 else None
+
+    def _preset_draw(self, cr, i, lane):
+        """Preset ścieżki: mała pigułka pod głośnością – klik otwiera listę presetów."""
+        if lane.kind != "vocal" or not getattr(lane.obj, "preset", None) or not self.preset_label:
+            return
+        r = self._preset_rect(i)
+        if not r:
+            return
+        rx, ry, rw, rh = r
+        pal = themes.palette()
+        cr.set_source_rgba(*pal["after"][0][:3], 0.18)
+        self._bar(cr, rx, ry + rh, ry, rw, 7)
+        cr.set_source_rgba(*pal["after"][0][:3], 0.7)
+        cr.set_line_width(1)
+        self._bar(cr, rx + 0.5, ry + rh - 0.5, ry + 0.5, rw - 1, 7, fill=False)
+        cr.stroke()
+        txt = self.preset_label(lane.obj)
+        n = max(4, int((rw - 18) / 5.6))
+        self._text(cr, rx + 6, ry + rh - 4, (txt[:n - 1] + "…") if len(txt) > n else txt, 9, "left", 0.9)
+        self._text(cr, rx + rw - 5, ry + rh - 4, "▾", 9, "right", 0.8)
+
     def _btn_hit(self, x, y, rect, attr):
         lane = self._lane_at(y)
         if not lane or not hasattr(lane.obj, attr):
@@ -326,6 +362,11 @@ class Timeline(AlbumChart):
                 self.custom_h.pop(id(self.lanes[er].obj), None)
                 self.set_heights()
             return
+        pr = self._preset_hit(x, y)
+        if pr:
+            if self.on_preset:
+                self.on_preset(pr[0].obj, pr[1])
+            return
         solo = self._solo_hit(x, y)
         if solo:
             if self.on_solo:
@@ -374,7 +415,7 @@ class Timeline(AlbumChart):
         # klik (bez przeciągania) na torze przestawia kursor odtwarzania – jak w Audacity
         self._press = (x, y) if (x >= LABEL_W and y >= RULER_H and g.get_current_button() == 1
                                  and not self._knob_hit(x, y) and not self._mute_hit(x, y)
-                                 and not self._solo_hit(x, y)) else None
+                                 and not self._solo_hit(x, y) and not self._preset_hit(x, y)) else None
         edge_row = self._row_edge(y) if g.get_current_button() == 1 else None
         if edge_row is not None:                                  # dolna krawędź toru: zmiana wysokości
             self._row_drag = (edge_row, self._h(edge_row))
@@ -383,7 +424,7 @@ class Timeline(AlbumChart):
         if y < RULER_H:
             return
         btn = g.get_current_button()
-        if self._mute_hit(x, y) or self._solo_hit(x, y):
+        if self._mute_hit(x, y) or self._solo_hit(x, y) or self._preset_hit(x, y):
             return
         lane = self._knob_hit(x, y) if btn == 1 else self._lane_at(y) if btn == 2 else None
         if btn != 1:
@@ -536,7 +577,7 @@ class Timeline(AlbumChart):
             name = "ew-resize"
         if self._knob_hit(x, y) or self._knob or self._row_edge(y) is not None or self._row_drag:
             name = "ns-resize"
-        if self._mute_hit(x, y) or self._solo_hit(x, y):
+        if self._mute_hit(x, y) or self._solo_hit(x, y) or self._preset_hit(x, y):
             name = "pointer"
         if self.tool == "select" and y >= RULER_H and x >= LABEL_W:
             name = "text"
@@ -733,6 +774,7 @@ class Timeline(AlbumChart):
             sel = lane.obj is self.selected
             self._text(cr, 6, y + LH / 2 - 2, lane.name[:22], 10, "left", 0.9 if sel else 0.75, bold=sel)
             self._knob_draw(cr, i, lane)
+            self._preset_draw(cr, i, lane)
             off = lane.obj.offset_ms
             self._text(cr, w - 6, y + LH / 2 + 4, _minus(f"{off:+.0f} ms") if abs(off) >= 0.5 else "0 ms", 10,
                        "right", 0.9 if abs(off) >= 0.5 else 0.5)

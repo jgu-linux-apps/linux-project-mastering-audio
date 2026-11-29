@@ -123,8 +123,14 @@ class SmartReport(Adw.Window):
                 g.attach(v_, 1, n_, 1, 1)
             card.append(g)
             b.append(card)
+        panel = None
+        if r.get("charts") and r["charts"].get("before"):    # 0.28: „Pokaż wykresy” (real measurements only)
+            from .charts import ChartsPanel
+            panel = ChartsPanel(r["charts"])
         if r.get("listen"):
-            b.append(self._listen(r["listen"]))
+            b.append(self._listen(r["listen"], panel))
+        if panel is not None:
+            b.append(panel)
         if r.get("history"):
             h = Gtk.Label(label=r["history"], xalign=0, wrap=True)
             h.add_css_class("caption")
@@ -286,7 +292,7 @@ class SmartReport(Adw.Window):
             ex.set_child(tv)
             b.append(ex)
 
-    def _listen(self, ls):
+    def _listen(self, ls, panel=None):
         """Before / After, loudness matched for listening only (the exported material is not changed)."""
         from .abplayer import ABPlayer
         if getattr(self, "_ab", None) is None:
@@ -314,6 +320,18 @@ class SmartReport(Adw.Window):
         lb.add_css_class("caption")
         lb.add_css_class("dim-label")
         box.append(lb)
+        if panel is not None:                     # 0.28: „Wykres” – the charts follow this player (side + position)
+            panel.bind_player(ab)
+            wb = Gtk.ToggleButton(tooltip_text=tr("ch_ab_tip"))
+            wc = Gtk.Box(spacing=6)
+            wc.append(Gtk.Image(icon_name="utilities-system-monitor-symbolic"))
+            wc.append(Gtk.Label(label=tr("ch_ab_btn")))
+            wb.set_child(wc)
+            wb.set_active(panel.btn.get_active())
+            wb.connect("toggled", lambda w: panel.reveal(w.get_active()))
+            panel.btn.connect("toggled", lambda w: wb.get_active() != w.get_active() and wb.set_active(w.get_active()))
+            box.append(wb)
+            self._ab_btn = wb
         return box
 
     def _head(self, key):

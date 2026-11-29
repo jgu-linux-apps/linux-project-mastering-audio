@@ -559,6 +559,13 @@ def reference_match(name, res, ref, tr, ref_name="", listen=None):
         level, key = "ok", "rm_rec_none"
     else:
         level, key = "attention", "rm_rec_failed"
+    rec_text = tr(key)
+    advice = advice_of(c1, res["before"], ref, tr, s1)          # 0.28: what still differs + what YOU can do
+    if advice and key in ("rm_rec_failed", "rm_rec_partial"):
+        rec_text = " ".join(advice)
+        if s1 in ("very_close", "close") and not [d for d in c1["diffs"] if d["group"] == "tone"
+                                                  and d["sig"] in ("notable", "major")]:
+            level = "ok"                            # tone already close: an explanation, not an alarm
     conf = p["conf"]
     clev = "high" if conf >= 0.75 else "medium" if conf >= 0.5 else "low"
     tech = [f"loudness-matched comparison; mastering chain: {res['master']}, character: {res['character'] or '-'}, "
@@ -574,8 +581,28 @@ def reference_match(name, res, ref, tr, ref_name="", listen=None):
            ([tr("rm_cached")] if res.get("cached") else [])
     r.update(diagnostics=dg, actions=acts, result=res_rows, status="done" if done else "nothing",
              verdict=tr("rm_v_" + s1), confidence=(clev, tr("rm_conf", c=int(conf * 100))), tech=tech,
-             recommendation=dict(level=level, text=tr(key)), listen=listen if done else None)
+             recommendation=dict(level=level, text=rec_text), listen=listen if done else None)
     return finish(r, tr, scored=False)
+
+
+def advice_of(c, song, ref, tr, sim):
+    """Concrete next steps for what Smart Reference Matching could not (or must not) change automatically."""
+    sig = lambda d: d["sig"] in ("notable", "major")
+    tone = [d for d in c["diffs"] if d["group"] == "tone" and sig(d)]
+    dyn = {d["key"]: d for d in c["diffs"] if d["group"] == "dynamics" and sig(d)}
+    st = [d for d in c["diffs"] if d["group"] == "stereo" and sig(d)]
+    out = []
+    if not tone and sim in ("very_close", "close"):
+        out.append(tr("rm_adv_tone_ok"))
+    elif tone:
+        out.append(tr("rm_adv_tone", zones=", ".join(tr("rm_z_" + d["key"]) for d in tone)))
+    if dyn:
+        more = (dyn.get("lra") or dyn.get("density") or dyn.get("crest"))
+        more = more["value"] > 0 if more else song["lra"] > ref["lra"]
+        out.append(tr("rm_adv_dyn_more" if more else "rm_adv_dyn_less", a=f"{song['lra']:.1f}".replace(".", ","), r=f"{ref['lra']:.1f}".replace(".", ",")))
+    if st:
+        out.append(tr("rm_adv_stereo"))
+    return out
 
 
 def RM_F0(zone):
