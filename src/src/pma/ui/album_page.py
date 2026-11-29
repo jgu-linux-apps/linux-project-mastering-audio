@@ -723,8 +723,8 @@ class AlbumPage(Gtk.Box):
             else:
                 i = t.info
                 s = tr("track_meta", dur=C.fmt_dur(i.duration), lufs=i.lufs, tp=i.true_peak)
-                if t.path in pl:
-                    kind, val = pl[t.path]
+                if i.path in pl:
+                    kind, val = pl[i.path]                  # klucz = to, co idzie do normalizacji (kopia Doctora też)
                     db = val if kind == "gain" else val - (i.loud if kind == "loud" else i.lufs)
                     s += tr("change", db=db)
                 if self._master() == "smart":
@@ -752,9 +752,9 @@ class AlbumPage(Gtk.Box):
         elif pl:
             items = []
             for n, t in enumerate(self.tracks, 1):
-                if t.path in pl:
+                if t.info and t.info.path in pl:
                     i = t.info
-                    items.append(dict(n=n, before=i.lufs, after=N.predicted_lufs(i, *pl[t.path]),
+                    items.append(dict(n=n, before=i.lufs, after=N.predicted_lufs(i, *pl[i.path]),
                                       lra_before=i.lra, lra_after=i.lra))
             self.chart.set_data(items, target, False)
         else:
@@ -808,13 +808,82 @@ class AlbumPage(Gtk.Box):
         self.pv_btn.set_sensitive(self.pv_btn.get_sensitive() and not analyzing)
 
     def start(self):
+        """Eksport: najpierw Smart Export Check (przed), raport + bezpieczne korekty ustawień, potem eksport."""
         formats = [k for k, c in self.fmt.items() if c.get_active()]
         if not formats:
             self.win.toast(tr("no_format"))
             return
         infos = self._infos()
-        if not infos:
+        if not infos or self.busy:
             return
+        from ..engine import export_qc as Q
+        items = [(next((t.path for t in self.tracks if t.info is i), i.path), i) for i in infos]
+        first = items[0][0]
+        out_dir = os.path.join(os.path.dirname(first), "normalized")
+        meta = dict(artist=self.artist_row.get_text().strip(), album=self.album_row.get_text().strip())
+        wavq = "cd" if self.wavq_row.get_selected() == 0 else "hires"
+        cover_px = None
+        if self.cover and os.path.exists(self.cover):
+            try:
+                from gi.repository import GdkPixbuf
+                _fmt, w, h = GdkPixbuf.Pixbuf.get_file_info(self.cover)
+                cover_px = (w, h) if w else None
+            except Exception:  # noqa: BLE001
+                cover_px = None
+        self.busy = True
+        self.status.set_text(tr("qc_busy"))
+        self._update()
+        fut = self.ex.submit(Q.pre_check, items, self._target(), self._mode(), self._manual(), formats, wavq, meta,
+                             cover_px, self.one_file_row.get_active(), out_dir)
+        fut.add_done_callback(lambda f: GLib.idle_add(self._pre_done, f))
+
+    def _pre_done(self, fut):
+        from ..engine import export_qc as Q
+        self.busy = False
+        self._update()
+        try:
+            found = fut.result()
+        except Exception as e:  # noqa: BLE001
+            L.log(f"export check: {e}", "error", tag="album")
+            found = []
+        self._pre_found = found
+        fixes = [f["fix"] for f in found if f.get("fix")]
+        needs = any(f["sev"] in ("warn", "fix") for f in found)
+        if not needs:
+            self._export()
+            return False
+        from ..engine import report as RP
+        from .smart_report import SmartReport
+        rp = RP.export_check(found, tr, "pre")
+        warn = any(f["sev"] == "warn" for f in found)
+
+        def go(_i):
+            if fixes:
+                self._apply_qc_fixes(fixes)
+            self._export()
+        self._qc_dialog = SmartReport(self.win, [rp], on_accept=go, on_reject=lambda _i: None,
+                                      accept_label=tr("rp_export_fix") if fixes else tr("rp_export_anyway" if warn
+                                                                                       else "rp_export_go"),
+                                      reject_label=tr("rp_cancel"))
+        self._qc_dialog.present()
+        return False
+
+    def _apply_qc_fixes(self, fixes):
+        for key, val in fixes:
+            if key == "wav_quality":
+                self.wavq_row.set_selected(0 if val == "cd" else 1)
+                f = next((f for f in self._pre_found if f.get("fix") == (key, val)), None)
+                if f:
+                    f["sev"] = "fix"
+                    f["args"]["done"] = True
+        L.log(f"export check: applied {fixes}", tag="album")
+
+    def _export(self):
+        formats = [k for k, c in self.fmt.items() if c.get_active()]
+        infos = self._infos()
+        if not infos or not formats:
+            return
+        pre = list(getattr(self, "_pre_found", []))
         first = next((t.path for t in self.tracks if t.info is infos[0]), infos[0].path)   # oryginał, nie kopia Doctora
         out_dir = os.path.join(os.path.dirname(first), "normalized")
         meta = dict(artist=self.artist_row.get_text().strip(), album=self.album_row.get_text().strip())
@@ -853,6 +922,7 @@ class AlbumPage(Gtk.Box):
                 if sp:
                     text += "\n" + AS.report(res, sp[2], sp[0], sp[1], tr)
                 text += "\n\n" + self._doctor_export_check(infos)
+                img = None
                 if one:
                     GLib.idle_add(self.status.set_text, tr("one_file_busy"))
                     img = self.ex.submit(jobs.album_single_file, res, out_dir, gap, xfade, wavq, meta,
@@ -860,6 +930,12 @@ class AlbumPage(Gtk.Box):
                     text += "\n\n" + tr("one_file_report", name=os.path.basename(img["path"]),
                                           cue=os.path.basename(img["cue"]), dur=C.fmt_dur(img["seconds"]),
                                           tp=img["true_peak"])
+                GLib.idle_add(self.status.set_text, tr("qc_post_busy"))
+                post = self._post_check(res, target, manual, wavq, meta, cover, img)
+                self._post_found = post
+                from ..engine import export_qc as Q
+                text += "\n\n" + "\n".join(Q.report_lines(pre, tr, "qc_pre_head"))
+                text += "\n\n" + "\n".join(Q.report_lines(post, tr, "qc_post_head"))
                 self.results_key = run_key
                 with open(os.path.join(out_dir, "raport.txt" if i18n.LANG == "pl" else "report.txt"), "w") as f:
                     f.write(text + "\n")
@@ -868,6 +944,44 @@ class AlbumPage(Gtk.Box):
                 traceback.print_exc()
                 GLib.idle_add(self._done, out_dir, None, None, str(e))
         threading.Thread(target=work, daemon=True).start()
+
+    def smart_export_report(self, out_dir=None):
+        from ..engine import report as RP
+        from .smart_report import SmartReport
+        post = getattr(self, "_post_found", None)
+        if post is None:
+            return
+        rp = RP.export_check(post, tr, "post")
+        d = (self.win.asst_done.get("export") or {}).get("out") or out_dir
+        SmartReport(self.win, [rp], on_accept=(lambda _i: C.open_folder(self.win, d)) if d else None,
+                    accept_label=tr("rp_open_folder")).present()
+
+    def _post_check(self, res, target, manual, wavq, meta, cover, img):
+        """Smart Export Check (po): każdy wygenerowany plik sprawdzony w puli procesów (wątek roboczy)."""
+        from ..engine import export_qc as Q
+        ceil = N.ceiling(target, manual)
+        futs = []
+        for r in res:
+            i = r["info"]
+            tags = dict(title=jobs.clean_title(i.path), artist=meta.get("artist", ""), album=meta.get("album", ""))
+            src_fmt = Q.source_format(i.path)
+            kind = "mono" if src_fmt[1] == 1 else ""
+            for fmt, f in r["files"].items():
+                futs.append(self.ex.submit(Q.check_file, f["path"], fmt, wavq, i.fs, i.duration,
+                                           r["stats"]["lufs"], ceil, tags, cover, kind))
+        out = []
+        for fut in futs:
+            try:
+                fnd, _m = fut.result()
+            except Exception as e:  # noqa: BLE001
+                fnd = [dict(key="post_undecodable", sev="warn", track=str(e), args={}, fix=None)]
+            out += fnd
+        if img:
+            out += Q.check_cue(dict(img, tracks=len(res)))
+        n = sum(len(r["files"]) for r in res) + (2 if img else 0)
+        if not any(f["sev"] == "warn" for f in out):
+            out.insert(0, dict(key="post_ok", sev="ok", track=None, args=dict(n=n), fix=None))
+        return out
 
     def _doctor_export_check(self, infos):
         """Kontrola jakości przy eksporcie (wątek roboczy): Mastering Doctor na materiale, który idzie do normalizacji."""
@@ -909,15 +1023,22 @@ class AlbumPage(Gtk.Box):
             d.present(self.win)
             return False
         self.results = res
+        self._last_text = text
+        bad = sum(1 for f in getattr(self, "_post_found", []) if f["sev"] == "warn")
+        self.win.assistant_note("export", None, key=self.win.album_export_key(), warn=bad, out=out_dir,
+                                files=sum(len(r["files"]) for r in res))
         self._refresh_rows()
         self._ab_fill()
         self.win.app.notify(tr("done_title"), tr("notif_done", count=count(len(res), "song")))
         body = tr("done_body", count=count(len(res), "song"))
+        bad = sum(1 for f in getattr(self, "_post_found", []) if f["sev"] == "warn")
+        body += "\n\n" + (tr("qc_done_ok") if not bad else tr("qc_done_bad", n=bad))
         sq = jobs.squashed(res)
         if sq:
             body += tr("warn_squash", tracks=", ".join(f"{n:02d}" for n in sq))
         d = Adw.AlertDialog(heading=tr("done_title"), body=body)
         d.add_response("report", tr("show_report"))
+        d.add_response("smart", tr("rp_menu"))
         d.add_response("close", tr("close"))
         d.add_response("open", tr("open_folder"))
         d.set_response_appearance("open", Adw.ResponseAppearance.SUGGESTED)
@@ -928,6 +1049,8 @@ class AlbumPage(Gtk.Box):
                 C.open_folder(self.win, out_dir)
             elif r == "report":
                 self.show_report(text)
+            elif r == "smart":
+                self.smart_export_report(out_dir)
         d.connect("response", resp)
         d.present(self.win)
         return False
@@ -1154,7 +1277,7 @@ class AlbumPage(Gtk.Box):
         t = tracks[i]
         infos = self._infos()
         pl = N.plan(infos, self._target(), self._mode(), self._manual())
-        kind, val = pl[t.path]
+        kind, val = pl[t.info.path]                  # klucz = to, co idzie do normalizacji (kopia Doctora też)
         gain = val if kind == "gain" else val - (t.info.loud if kind == "loud" else t.info.lufs)
         ceil = N.ceiling(self._target(), self._manual())
         mkey, key = self._master(), self._key()

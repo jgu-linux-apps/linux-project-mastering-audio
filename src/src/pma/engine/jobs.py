@@ -28,13 +28,40 @@ def workers():
     return max(1, min(4, (os.cpu_count() or 2) - 1, _avail_mb() // MB_PER_WORKER))
 
 
+class SafePool:
+    """ProcessPoolExecutor, który sam się odtwarza: gdy system zabije proces roboczy (np. brak pamięci przy bardzo
+    długim pliku), zepsuta pula jest zastępowana nową przy następnym zadaniu – reszta aplikacji działa dalej.
+    Zadanie, które padło, kończy się wyjątkiem BrokenProcessPool (obsługiwanym jak zwykły błąd)."""
+
+    def __init__(self):
+        self._ctx = mp.get_context("spawn")
+        self.log_queue = self._ctx.Queue()
+        self._ex = self._new()
+
+    def _new(self):
+        return ProcessPoolExecutor(max_workers=workers(), mp_context=self._ctx, initializer=L.init_worker,
+                                   initargs=(self.log_queue,))
+
+    def submit(self, fn, *a, **kw):
+        if getattr(self._ex, "_broken", False):
+            L.log("proces roboczy padł (brak pamięci?) – uruchamiam pulę od nowa", "warn", tag="worker")
+            try:
+                self._ex.shutdown(wait=False, cancel_futures=True)
+            except Exception:  # noqa: BLE001
+                pass
+            self._ex = self._new()
+        return self._ex.submit(fn, *a, **kw)
+
+    def shutdown(self, *a, **kw):
+        return self._ex.shutdown(*a, **kw)
+
+    def __getattr__(self, name):
+        return getattr(self._ex, name)
+
+
 def pool():
-    """Pula procesów + kolejka logów do mini-terminala (ex.log_queue)."""
-    ctx = mp.get_context("spawn")
-    q = ctx.Queue()
-    ex = ProcessPoolExecutor(max_workers=workers(), mp_context=ctx, initializer=L.init_worker, initargs=(q,))
-    ex.log_queue = q
-    return ex
+    """Pula procesów (odporna na padnięcie procesu) + kolejka logów do mini-terminala (ex.log_queue)."""
+    return SafePool()
 
 
 def warm():

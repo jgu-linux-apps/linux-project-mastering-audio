@@ -251,6 +251,37 @@ live GStreamer mixer and A/B player), `tests/` (test track generators).
 - **Accept**: checked results go into the project – project vocals are replaced in place (offset, volume, mute and edits kept), new files become new tracks; preset Sample (the processing is already in the file). One Ctrl+Z reverts it.
 - Queue: up to 4 files in parallel, limited by CPU cores and free RAM (long files wait for each other); broken / silent / too-short files are skipped and listed; **Stop** finishes the files in progress and skips the rest.
 
+## Smart Export & Quality Check
+
+Runs by itself when you click **Normalize / Export** in the Album tab.
+
+- **Before export** – source format (lossy source, low sample rate, bit depth, mono / multichannel), length (CD 4 s minimum, 79:57 disc limit), silence at the start/end, peaks over 0 dBTP, how much the limiter will have to cut for the chosen profile, LRA vs. profile, duplicate file names, tags and cover (size, square), existing files in the output folder. Profile requirements are corrected safely with **Apply advice and export** (CD → WAV 16 bit / 44.1 kHz, Apple Music → WAV 24 bit). Without warnings the export starts straight away.
+- **After export** – every generated file is decoded and checked: format of the profile (WAV bit depth / sample rate, MP3 320 kbps, AAC 256 kbps), real LUFS and true peak vs. the ceiling, complete length, tags, embedded cover, the one-file album's CUE. Both checks go into the report with the reason and a suggested fix; Mastering Doctor's sound check stays as it was.
+
+## Smart Project Assistant
+
+The ★ button in the header bar (next to the terminal) – for the whole project, not one tab. The number is how many steps are open; the colour shows errors / warnings.
+
+- Reads the state of the project: vocals (missing files, render errors, Smart Vocal 0.23 in progress, Smart Cleanup & Repair done or not, spots to listen to), Mastering Doctor, Smart Album Mastering, Smart Export & Quality Check (not exported / changed since export / issues after export), the last Smart Batch run.
+- **Next step** – one click runs the recommended existing feature (Smart Cleanup & Repair only on the vocals that still need it, Doctor, export with its checks, report, results folder). Nothing destructive runs without your click; every action stays undoable.
+- Remembers what was done with a fingerprint of each file (size + modification time), saved in the project – a finished operation is not offered again until the material changes; older projects simply start with nothing done.
+
+## SMART REPORT
+
+Every Smart feature reports in the same way (Smart Vocal – Effects → Smart Cleanup & Repair → *SMART report…* or right-click a vocal; Cleanup & Repair; Smart Batch – the report button on each file; Smart Export – before and after export; Project Assistant – *Project report*):
+
+1. **Score** – only where something is measured: 100 minus a listed penalty for every problem found (slight −4, needs work −10, serious −20), with the analysis confidence; the calculation is shown under *Technical details*. The project report has no score.
+2. **What was found** – each area with its state (good / not found / slight / needs work / serious).
+3. **What SMART did** – *corrected*, *unchanged* (on purpose) and *not safely fixable* are kept apart. When nothing needed fixing it says so and the material stays as it was.
+4. **Result** – before / after (loudness, true peak, muted noise, repaired spots).
+5. **Recommendation** – ready / needs attention / problem, with **Accept / Reject** (Smart Vocal: Reject turns SMART corrections off for that track – the preset alone, Ctrl+Z undoes; Cleanup: Undo changes; Export: Fix and export / Cancel).
+
+**Analyze all vocals** (Effects → Smart Cleanup & Repair ▸, also the Assistant's "Clean up"): Smart Vocal, Repair, Cleanup and Mastering Doctor for every vocal in the project, **nothing is changed yet** – one report with a *Summary* page and a page per vocal (switch *Apply to this vocal*). **Apply** makes all planned changes at once (one Ctrl+Z step); **Reject** changes nothing.
+
+**Cleanup section** – before you click, the report lists what will be removed after *Accept* and after *Reject*, with sizes: working copies in the cache (always recreatable) are deleted, files you can see (e.g. Smart Batch results you did not take) go to the **system trash**. Original files and everything the project uses are never removed; a file on a drive without a trash stays where it is.
+
+A re-run on unchanged material says *Unchanged since last analysis* instead of pretending new work. Clipping counts only truly flat (identical, repeated) samples – smooth wave tops near 0 dBFS are not reported or "repaired".
+
 ## Smart Album Mastering
 
 In **Album → Mastering** choose **Smart (automatic)**. The whole album is analyzed together (tone in six zones –
@@ -285,7 +316,7 @@ the most corrections, what was done to each song and its final LUFS / true peak 
 
 ## Version history
 
-- **0.26.0** (in progress) – **Smart Vocal Cleanup & Smart Audio Repair** (Vocals): automatic, settings-free trimming of noise in silences and safe repair of clicks / short clipping, risky spots reported with times. **Smart Batch Processing**: many vocal files → per-file analysis (singing / speech / not a vocal) and preset choice, repair + cleanup, memory-aware queue, report.
+- **0.26.0** – **Smart Studio Automation**. **Smart Vocal Cleanup & Smart Audio Repair** (Vocals): automatic, settings-free trimming of noise in silences and safe repair of clicks / short clipping, risky spots reported with times. **Smart Batch Processing**: many vocal files → per-file analysis (singing / speech / not a vocal) and preset choice, repair + cleanup, memory-aware queue, report. **Smart Export & Quality Check** (Album): technical check before export with safe profile corrections and verification of every generated file. **Smart Project Assistant** (★ in the header bar): project state, next step with one click, remembers finished work per file. **SMART REPORT**: one report standard for every Smart feature (score with shown calculation, found / done / result / recommendation, Accept / Reject, history). **Analyze all vocals → Apply** (one plan for every vocal, one undo step), **Cleanup** section in reports (working copies removed, unused results to the system trash, originals never touched), progress in the bottom bar. Stability: self-healing worker pool, memory-aware Batch queue, automatic cache pruning, NaN/Inf-safe loading, damaged projects load partially. Fix: song preview, row and chart for songs corrected by Mastering Doctor.
 - **0.25.0** – **Smart Album Mastering**: the album is analyzed as a whole and every song gets its own mastering chain (corrective EQ only where it sticks out from the album, compression only when its dynamics are far off), Reference Track support, per-song notes, plain-language album report.
 - **0.24.2** – breaths are much quieter: turned down before and again after the compressor (the compressor used to lift them almost to the singing level).
 - **0.24.1** – performance: opening a project with 10–20 vocals no longer freezes the computer – pitch detection, loudness, de-esser, compressor and reverb work in small chunks (render peak about 0.4 GB instead of ~3 GB per track, same sound), and the number of parallel renders follows free RAM.

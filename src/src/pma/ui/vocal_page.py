@@ -37,6 +37,7 @@ class VTrack:
         self.offset_ms = 0.0
         self.ops = []                       # edycje z osi czasu (wyciszenia, wklejenia) – czas ścieżki, bez offsetu
         self.repaired = None                # Smart Repair: naprawiona kopia w cache (oryginał nietknięty)
+        self.smart_off = False              # raport SMART → Odrzuć: sam preset, bez korekt Smart Vocal
         self.manual = None                  # własne ustawienia „Ręczny” tej ścieżki (None = wspólne z zakładki)
         self.clips = []                     # osobne klipy (wklejki) na torze tej ścieżki
         self.dry = self.wet = None          # pliki dla miksera (już przesunięte o offset_ms)
@@ -387,6 +388,7 @@ class VocalPage(Gtk.Box):
         add("delete_bk", lambda: self.set_backing(None), obj is self.backing)
         trk = obj.parent if isinstance(obj, Clip) else obj
         add("sclean", lambda: self.smart_clean("both", [trk]), trk in self.tracks)
+        add("sreport", lambda: self.smart_report([trk]), trk in self.tracks)
         menu = Gio.Menu()
         edit = Gio.Menu()
         for key, act in (("tl_cut", "cut"), ("tl_copy", "copy"), ("tl_paste", "paste"), ("tl_silence", "silence")):
@@ -400,6 +402,7 @@ class VocalPage(Gtk.Box):
         if obj in self.tracks or isinstance(obj, Clip):
             sm = Gio.Menu()
             sm.append(tr("sc_ctx"), "tl.sclean")
+            sm.append(tr("rp_ctx_menu") + "…", "tl.sreport")
             menu.append_section(None, sm)
         rm = Gio.Menu()
         if obj is self.backing:
@@ -636,6 +639,10 @@ class VocalPage(Gtk.Box):
                     continue                                    # ścieżkę usunięto – pomiń
                 if kind == "offset":
                     self._tl_offset(obj, old)
+                elif kind == "smart_off":
+                    obj.smart_off = old
+                    for o in [obj] + obj.clips:
+                        self._render(o)
                 elif kind == "repair":
                     obj.repaired = old
                     for o in [obj] + obj.clips:
@@ -976,14 +983,18 @@ class VocalPage(Gtk.Box):
     def smart_clean(self, mode="both", tracks=None):
         """Efekty → Smart Cleanup / Repair: bez ustawień. mode: both | clean | repair. tracks=None -> wszystkie.
         Naprawa – kopia w cache; czyszczenie – jedna edycja „clean” na ścieżkę. Całość = jeden krok Ctrl+Z."""
-        tracks = [t for t in (tracks or self.tracks) if t in self.tracks and not t.error]
+        pool = self.tracks if tracks is None else tracks       # pusta lista = nic do zrobienia (nie „wszystkie”)
+        tracks = [t for t in pool if t in self.tracks and not t.error]
         if not tracks:
-            self.win.toast(tr("dr_no_vocals"))
+            self.win.toast(tr("dr_no_vocals") if not self.tracks else tr("sc_nothing"))
             return
-        if getattr(self, "_sc_running", False):
-            self.win.toast(tr("sc_busy"))
+        if getattr(self, "_sc_running", False) or getattr(self, "_an_running", False):
+            self._job_busy_toast()
             return
         self._sc_running = True
+        self._job_start("rp_job_clean", len(tracks))
+        from ..engine.assistant import status as _st
+        self._sc_prev = {t: _st(self.win.asst_done, "clean", t.path) == "done" for t in tracks}
         self.win.toast(tr("sc_working"))
         res = {}
 
@@ -1020,22 +1031,29 @@ class VocalPage(Gtk.Box):
             return False
 
         def finish():
+            done_n = sum(1 for r in res.values() if "op" in r or "error" in r or r.get("already") or mode == "repair")
+            j = getattr(self, "_job", None)
+            if j and done_n > j["done"]:
+                j["done"] = done_n
+                self._job_show()
             if len(res) < len(tracks) or any("op" not in r and "error" not in r and not r.get("already")
                                              and mode != "repair" for r in res.values()):
                 return False
             self._sc_running = False
+            self._job_end()
             self._smart_clean_apply(tracks, res)
             return False
         for t in tracks:
             step_repair(t)
 
-    def _smart_clean_apply(self, tracks, res):
+    def _smart_clean_apply(self, tracks, res, show=True):
         entries = []
         for t in tracks:
             r = res.get(t, {})
             if r.get("error") or t not in self.tracks:
                 continue
             new = r.get("new")
+            n0 = len(entries)
             if new and new != t.repaired:
                 entries.append(("repair", t, t.repaired))
                 t.repaired = new
@@ -1046,57 +1064,244 @@ class VocalPage(Gtk.Box):
                 entries.append(("ops", t, None))
                 if not (new and t.raw is None):
                     self._post(t)
+            # ponowne uruchomienie na niezmienionym materiale: raport nie udaje nowej obróbki
+            r["unchanged"] = getattr(self, "_sc_prev", {}).get(t, False) and len(entries) == n0
         if entries:
             self._push_undo(("batch", tuple(entries), None) if len(entries) > 1 else entries[0])
             self.timeline.queue_draw()
-        self._smart_clean_report(tracks, res, bool(entries))
+        for t in tracks:                                     # asystent: ten materiał już sprawdzony
+            r = res.get(t, {})
+            if t in self.tracks and not r.get("error") and ("repair" in r or "op" in r or r.get("already")):
+                prev = (self.win.asst_done.get("clean") or {}).get(t.path, {})
+                warn = sum(x["n"] for x in r.get("repair") or [] if not x["fixed"]) if "repair" in r else prev.get("warn", 0)
+                self.win.assistant_note("clean", t.path, warn=warn)
+        if show:
+            self._smart_clean_report(tracks, res, bool(entries))
+        return entries
 
     def _smart_clean_report(self, tracks, res, changed):
-        def mmss(t):
-            return f"{int(t // 60)}:{t % 60:04.1f}"
-        lines = []
+        """SMART REPORT (wspólny standard): jeden raport na ścieżkę. Zachowaj = zostaw, Cofnij zmiany = Ctrl+Z."""
+        from ..engine import report as RP
+        from .smart_report import SmartReport
+        reps = []
         for t in tracks:
-            r = res.get(t, {})
-            name = os.path.basename(t.path)
-            if r.get("error"):
-                lines.append(f"• {name}: {tr('sc_error')}")
-                continue
-            parts = []
-            c = r.get("clean")
-            if r.get("op"):
-                op = r["op"]
-                if op[1] > 0:
-                    parts.append(tr("sc_head", s=op[1]))
-                if c and op[2] < c["dur"]:
-                    parts.append(tr("sc_tail", s=c["dur"] - op[2]))
-                if op[3]:
-                    parts.append(tr("sc_gaps", n=len(op[3])))
-            elif r.get("already"):
-                parts.append(tr("sc_already"))
-            elif c is not None:
-                parts.append(tr("sc_clean_" + ("quiet" if "clean_pauses" in c["notes"] else
-                                                "noisy" if "low_contrast" in c["notes"] else "none")))
-            rep = r.get("repair") or []
-            fixed = {}
-            for x in rep:
-                if x["fixed"]:
-                    fixed[x["kind"]] = fixed.get(x["kind"], 0) + x["n"]
-            for k, n in fixed.items():
-                parts.append(tr("sc_fixed_" + k, n=n))
-            if "repair" in r and not rep:
-                parts.append(tr("sc_no_problems"))
-            lines.append(f"• {name}: " + "; ".join(parts))
-            for x in [x for x in rep if not x["fixed"]][:12]:
-                lines.append(f"    ⚠ {mmss(x['t'])} – {tr('sc_warn_' + x['kind'])}")
-        d = Adw.AlertDialog(heading=tr("sc_title"), body=tr("sc_body") + "\n\n" + "\n".join(lines))
-        d.add_response("ok", tr("sc_ok"))
-        if changed:
-            d.add_response("undo", tr("sc_undo"))
-            d.set_response_appearance("undo", Adw.ResponseAppearance.DESTRUCTIVE)
-        d.set_default_response("ok")
-        d.connect("response", lambda _d, rid: rid == "undo" and self.tl_action("undo"))
+            r = dict(res.get(t, {}))
+            hist = tr("rp_hist_same") if r.get("unchanged") else None
+            rp = RP.cleanup_repair(os.path.basename(t.path), r, tr, hist)
+            if r.get("unchanged") and rp["status"] in ("done", "nothing"):
+                rp["status"] = "unchanged"
+            reps.append(rp)
+        from ..engine.report import cleanup_item
+        new_copies = [res[t]["new"] for t in tracks if res.get(t, {}).get("new")]
+        gone = [cleanup_item(p, "cache", tr("rp_cl_repair_copy", name=os.path.basename(p))) for p in dict.fromkeys(new_copies)]
+        for rp in reps:
+            rp["cleanup"] = dict(on_reject=gone) if changed and gone else None
+
+        def undo(_i):
+            from .smart_report import remove_items
+            self.tl_action("undo")
+            n, size, sk = remove_items(gone, self.win.protected_paths())   # po cofnięciu kopie nie są już używane
+            if n:
+                from ..engine.report import mb
+                self.win.toast(tr("rp_cl_done", n=n, size=mb(size)))
+        d = SmartReport(self.win, reps, on_accept=lambda _i: None, on_reject=undo if changed else None,
+                        accept_label=tr("rp_keep"), reject_label=tr("rp_undo"))
         self._sc_dialog = d
-        d.present(self.win)
+        d.present()
+
+    # ================================================================ postęp operacji SMART (dolny pasek)
+    def _job_start(self, key, total):
+        self._job = dict(key=key, total=max(1, total), done=0, name="")
+        self.progress.set_visible(True)
+        self._job_show()
+
+    def _job_step(self, name=""):
+        j = getattr(self, "_job", None)
+        if j:
+            j["done"] = min(j["total"], j["done"] + 1)
+            j["name"] = name
+            self._job_show()
+
+    def _job_show(self):
+        j = self._job
+        self.progress.set_fraction(j["done"] / j["total"])
+        self.status.set_text(tr(j["key"], d=j["done"], n=j["total"]) + (f" – {j['name']}" if j["name"] else ""))
+
+    def _job_end(self):
+        self._job = None
+        self.progress.set_visible(False)
+        self._update()
+
+    def _job_busy_toast(self):
+        j = getattr(self, "_job", None)
+        self.win.toast(tr("rp_still", d=j["done"], n=j["total"]) if j else tr("sc_busy"))
+
+    # ================================================================ Analizuj wszystkie wokale -> Zastosuj
+    def smart_analyze_all(self, tracks=None):
+        """Efekty → SMART: analizuj wszystkie wokale. Analiza (Smart Vocal, Repair, Cleanup, Doctor) bez żadnych zmian
+        w projekcie -> jeden raport: podsumowanie + strona każdego wokalu. Zastosuj = zaznaczone wokale naraz
+        (jeden krok Ctrl+Z); Odrzuć = nic nie zmienia, kopie robocze z analizy są sprzątane."""
+        from ..engine import cleanup as CLm
+        from ..engine import doctor as D
+        from ..engine import smart as SM
+        tracks = [t for t in (self.tracks if tracks is None else tracks) if t in self.tracks and not t.error]
+        if not tracks:
+            self.win.toast(tr("dr_no_vocals"))
+            return
+        if getattr(self, "_an_running", False) or getattr(self, "_sc_running", False):
+            self._job_busy_toast()
+            return
+        self._an_running = True
+        self.win.toast(tr("rp_an_busy", n=len(tracks)))
+        data = {t: {} for t in tracks}
+        jobs_ = []
+        for t in tracks:
+            jobs_.append((t, "clean", self.ex.submit(CLm.analyze_track, t.path)))
+            jobs_.append((t, "smart", self.ex.submit(SM.report_data, self._src(t), t.preset, self.fs,
+                                                     dict(t.manual or self.manual) if t.preset == "manual" else None,
+                                                     not t.smart_off, os.path.basename(t.path))))
+            jobs_.append((t, "doctor", self.ex.submit(D.check_path, t.path, "vocal")))
+        left = [len(jobs_)]
+        self._job_start("rp_job_analyze", len(tracks))
+
+        def got(t, kind, f):
+            try:
+                data[t][kind] = f.result()
+            except Exception as e:  # noqa: BLE001
+                data[t][kind + "_error"] = str(e)
+            left[0] -= 1
+            if len(data[t]) >= 3:                              # wszystkie 3 analizy tego wokalu gotowe
+                self._job_step(os.path.basename(t.path))
+            if left[0] == 0:
+                self._an_running = False
+                self._job_end()
+                self._analyze_show(tracks, data)
+            return False
+        for t, kind, f in jobs_:
+            f.add_done_callback(lambda f, t=t, k=kind: GLib.idle_add(got, t, k, f))
+
+    def _analyze_show(self, tracks, data):
+        from ..engine import report as RP
+        from .smart_report import SmartReport, remove_items
+        reps, plan = [], {}
+        for t in tracks:
+            d = data[t]
+            if "clean" in d:
+                out, rep, op, res = d["clean"]
+                already = any(o[0] == "clean" for o in t.ops)
+                c = dict(repair=rep, op=None if already else op, clean=res, already=already, new=out)
+                plan[t] = c
+            else:
+                c = dict(error=d.get("clean_error", "?"))
+            doc = d["doctor"][1] if "doctor" in d else None
+            reps.append(RP.vocal_plan(os.path.basename(t.path), d.get("smart"), c if "clean" in d else None, doc, tr))
+            self.win.assistant_note("smart", t.path, preset=t.preset, smart_off=t.smart_off, score=reps[-1].get("score"))
+            if doc is not None:
+                self.win.assistant_note("doctor:vocal", t.path)
+        used = {t.repaired for t in self.tracks if t.repaired}
+        copies = [c["new"] for c in plan.values() if c.get("new") and c["new"] not in used]
+        gone = [RP.cleanup_item(p, "cache", tr("rp_cl_repair_copy", name=os.path.basename(p))) for p in dict.fromkeys(copies)]
+        summ = RP.plan_summary(reps, tr, cleanup=dict(on_reject=gone))
+        dlg = [None]
+
+        def apply(_i):
+            inc = dlg[0].include
+            chosen = [t for n, t in enumerate(tracks) if inc[n + 1] and t in plan and t in self.tracks]
+            res = {t: dict(plan[t]) for t in chosen}
+            for t in chosen:                                       # już zastosowana kopia -> brak nowego kroku
+                if res[t].get("new") == t.repaired:
+                    res[t]["new"] = None
+            self._sc_prev = {}
+            entries = self._smart_clean_apply(chosen, res, show=False)
+            skipped = [t for t in tracks if t not in chosen]
+            unused = [x for x in gone if x["path"] not in {res[t].get("new") for t in chosen}]
+            n, size, sk = remove_items(unused, self.win.protected_paths())
+            self.win.toast(tr("rp_applied", n=len(chosen), steps=len(entries)) +
+                           (" · " + tr("rp_cl_done", n=n, size=RP.mb(size)) if n else "") +
+                           (" · " + tr("rp_cl_kept", n=sk) if sk else ""))
+            L.log(f"SMART: zastosowano dla {len(chosen)} wokali, pominięto {len(skipped)}", tag="smart")
+            return False
+
+        def reject(_i):
+            n, size, sk = remove_items(gone, self.win.protected_paths())
+            self.win.toast(tr("rp_rejected") + (" · " + tr("rp_cl_done", n=n, size=RP.mb(size)) if n else "") +
+                           (" · " + tr("rp_cl_kept", n=sk) if sk else ""))
+            return False
+        dlg[0] = SmartReport(self.win, [summ] + reps, on_accept=apply, on_reject=reject,
+                             accept_label=tr("rp_apply_all"), reject_label=tr("rp_reject"))
+        self._an_dialog = dlg[0]
+        dlg[0].present()
+
+    # ================================================================ raport SMART (Smart Vocal Processing 0.23)
+    def smart_report(self, tracks=None, start=0):
+        """Efekty → Raport SMART / menu ścieżki: co wykryto, co Smart zmienił, przed / po. Bez ponownej obróbki,
+        jeśli nic się nie zmieniło (render z cache). Odrzuć = wyłącz korekty SMART dla tej ścieżki (Ctrl+Z cofa)."""
+        from ..engine import smart as SM
+        tracks = [t for t in (self.tracks if tracks is None else tracks) if t in self.tracks and not t.error]
+        if not tracks:
+            self.win.toast(tr("dr_no_vocals"))
+            return
+        self.win.toast(tr("rp_busy"))
+        if not getattr(self, "_job", None):
+            self._job_start("rp_job_report", len(tracks))
+        futs = []
+        for t in tracks:
+            futs.append(self.ex.submit(SM.report_data, self._src(t), t.preset, self.fs,
+                                       dict(t.manual or self.manual) if t.preset == "manual" else None,
+                                       not t.smart_off, os.path.basename(t.path)))
+        out = {}
+
+        def one(t, f):
+            try:
+                out[t] = f.result()
+            except Exception as e:  # noqa: BLE001
+                out[t] = dict(error=str(e), name=os.path.basename(t.path))
+            self._job_step(os.path.basename(t.path))
+            if len(out) == len(tracks):
+                if getattr(self, "_job", None) and self._job["key"] == "rp_job_report":
+                    self._job_end()
+                self._smart_report_show(tracks, out)
+            return False
+        for t, f in zip(tracks, futs):
+            f.add_done_callback(lambda f, t=t: GLib.idle_add(one, t, f))
+
+    def _smart_report_show(self, tracks, data):
+        from ..engine import report as RP
+        from ..engine.assistant import status
+        from .smart_report import SmartReport
+        reps = []
+        for t in tracks:
+            d = data[t]
+            if d.get("error"):
+                reps.append(RP.finish(dict(title="SMART AUDIO REPORT", context=tr("rp_ctx_vocal"), subject=d["name"],
+                                           status="error", diagnostics=[], result=[],
+                                           actions=[dict(text=d["error"], kind="failed")]), tr, scored=False))
+                continue
+            prev = (self.win.asst_done.get("smart") or {}).get(t.path)
+            same = (status(self.win.asst_done, "smart", t.path) == "done" and prev.get("preset") == t.preset
+                    and prev.get("smart_off") == t.smart_off)
+            hist = tr("rp_hist_same") if same else (tr("rp_hist_changed") if prev else None)
+            rp = RP.vocal_smart(d, tr, hist)
+            if same:
+                rp["status"] = "unchanged"
+            reps.append(rp)
+            self.win.assistant_note("smart", t.path, preset=t.preset, smart_off=t.smart_off, score=rp.get("score"))
+
+        def reject(i):
+            t = tracks[i]
+            if t not in self.tracks:
+                return False
+            self._push_undo(("smart_off", t, t.smart_off))
+            t.smart_off = not t.smart_off
+            for o in [t] + t.clips:
+                self._render(o)
+            self.win.toast(tr("rp_off_done" if t.smart_off else "rp_on_done", name=os.path.basename(t.path)))
+            return False
+        off = any(t.smart_off for t in tracks)
+        d = SmartReport(self.win, reps, on_accept=lambda _i: None, on_reject=reject,
+                        reject_label=tr("rp_reenable") if off and len(tracks) == 1 else None)
+        self._sr_dialog = d
+        d.present()
 
     def manual_dialog(self):
         """Efekty → Mastering → Ręczny: suwaki dla ZAZNACZONEGO wokalu, z podglądem (jak efekty w Audacity)."""
@@ -1947,7 +2152,8 @@ class VocalPage(Gtk.Box):
         t.error = ""
         self._fill_sub(t)
         fut = self.ex.submit(V.render_track, self._src(t), t.preset, self.fs,
-                             dict(t.manual or self.manual) if t.preset == "manual" else None)
+                             dict(t.manual or self.manual) if t.preset == "manual" else None,
+                             not getattr(t.parent if isinstance(t, Clip) else t, "smart_off", False))
         fut.add_done_callback(lambda f: GLib.idle_add(self._rendered, t, tok, f))
         self._update()
 
@@ -2149,7 +2355,9 @@ class VocalPage(Gtk.Box):
         has = self.mixer.pipe is not None
         self.play_btn.set_sensitive(has)
         self.pos.set_sensitive(has)
-        if not self.busy:
+        if getattr(self, "_job", None):                     # SMART w toku – pasek postępu mówi, ile zostało
+            self._job_show()
+        elif not self.busy:
             if rendering:
                 self.status.set_text(tr("rendering"))
             elif ok:
@@ -2268,6 +2476,7 @@ class VocalPage(Gtk.Box):
                     tracks=[dict(path=t.path, preset=t.preset, volume_db=t.volume_db, fx=t.fx, mute=t.mute,
                                  manual=dict(t.manual) if t.manual else None,
                                  offset_ms=t.offset_ms, ops=[list(op) for op in t.ops], repair=bool(t.repaired),
+                                 smart_off=t.smart_off,
                                  clips=[dict(path=c.path, preset=c.preset, offset_ms=c.offset_ms,
                                              ops=[list(op) for op in c.ops]) for c in t.clips]) for t in self.tracks],
                     backing=dict(path=b.path, volume_db=b.volume_db, mute=b.mute, in_mix=b.in_mix,
@@ -2315,6 +2524,7 @@ class VocalPage(Gtk.Box):
             t.offset_ms = float(it.get("offset_ms", 0.0))
             t.ops = [list(op) for op in it.get("ops", []) if op and op[0] in ("silence", "paste", "scratch", "trim", "clean")]
             t._restore_repair = bool(it.get("repair"))
+            t.smart_off = bool(it.get("smart_off"))
             for cd in it.get("clips", []):
                 if os.path.exists(cd.get("path", "")):
                     c = Clip(t, cd["path"], cd.get("preset") if cd.get("preset") in V.PRESET_ORDER else t.preset)

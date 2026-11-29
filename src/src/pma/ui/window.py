@@ -52,6 +52,11 @@ class MainWindow(Adw.ApplicationWindow):
         hb.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, primary=True))
         self.term_btn = Gtk.ToggleButton(icon_name="utilities-terminal-symbolic", tooltip_text=tr("terminal"))
         hb.pack_end(self.term_btn)
+        from .assistant import AssistantButton
+        self.asst_done = {}              # Smart Project Assistant: wykonane operacje {rodzaj: {plik: {fp, …}}}
+        self.last_batch = None
+        self.assistant = AssistantButton(self)
+        hb.pack_end(self.assistant)
 
         tv = Adw.ToolbarView()
         tv.add_top_bar(hb)
@@ -141,6 +146,90 @@ class MainWindow(Adw.ApplicationWindow):
         else:
             self.vocal.doctor()
 
+    # ------------------------------------------------------------------ Smart Project Assistant
+    def assistant_note(self, kind, path=None, **extra):
+        """Zapamiętaj wykonaną operację (z odciskiem pliku) – asystent nie zaproponuje jej ponownie,
+        dopóki materiał się nie zmieni."""
+        from ..engine.assistant import fingerprint
+        if path is None:
+            self.asst_done[kind] = dict(extra)
+        else:
+            self.asst_done.setdefault(kind, {})[path] = dict(fp=fingerprint(path), **extra)
+
+    def protected_paths(self):
+        """Pliki, których sprzątanie nigdy nie rusza: oryginały i wszystko, czego projekt używa teraz."""
+        v, a = self.vocal, self.album
+        out = set()
+        for t in v._all():
+            out |= {t.path, t.repaired, getattr(t, "parent", t).repaired}
+            out |= set(t.raw or ()) | {t.dry, t.wet}
+        if v.backing:
+            out |= {v.backing.path, v.backing.dry}
+        for t in a.tracks:
+            out |= {t.path, getattr(t, "fixed", None), t.info.path if t.info else None}
+        return {p for p in out if p}
+
+    def album_export_key(self):
+        from ..engine.assistant import fingerprint
+        a = self.album
+        return repr((a._key(), [(t.info.path, fingerprint(t.info.path)) for t in a.tracks if t.info]))
+
+    def assistant_snapshot(self):
+        v, a = self.vocal, self.album
+        vocals = [dict(name=os.path.basename(t.path), path=t.path, rendering=t.raw is None and not t.error,
+                       error=t.error, smart=t.preset not in ("manual", "sample"),
+                       cleaned=any(op[0] == "clean" for op in t.ops)) for t in v.tracks]
+        album = [dict(name=os.path.basename(t.path), path=t.path, analyzing=t.info is None,
+                      error=bool(t.info and t.info.error), fixed=bool(getattr(t, "fixed", None)))
+                 for t in a.tracks]
+        return dict(vocals=vocals, album=album, album_busy=a.busy, master=a._master() if a.tracks else None,
+                    export_key=self.album_export_key() if a.tracks else None, batch=self.last_batch,
+                    done=self.asst_done)
+
+    def assistant_run(self, action):
+        """Rekomendowana operacja = istniejąca funkcja. Nic nie dzieje się bez kliknięcia użytkownika."""
+        from ..engine.assistant import status
+        v, a = self.vocal, self.album
+        if action in ("clean_new", "clean_changed", "clean_report"):
+            self.views.set_visible_child_name("vocal")
+            if action == "clean_new":                       # najpierw analiza i plan, zmiany dopiero po „Zastosuj”
+                tr_ = [t for t in v.tracks if status(self.asst_done, "clean", t.path) == "never"
+                       and not any(op[0] == "clean" for op in t.ops)]
+                if tr_:
+                    v.smart_analyze_all(tr_)
+                else:
+                    self.toast(tr("sc_nothing"))
+            elif action == "clean_changed":
+                v.smart_clean("both", [t for t in v.tracks if status(self.asst_done, "clean", t.path) == "changed"])
+            else:
+                v.smart_clean("repair", [t for t in v.tracks
+                                         if (self.asst_done.get("clean") or {}).get(t.path, {}).get("warn")])
+        elif action == "doctor_vocal":
+            self.views.set_visible_child_name("vocal")
+            v.doctor()
+        elif action == "doctor_album":
+            self.views.set_visible_child_name("album")
+            a.doctor()
+        elif action == "album_smart":
+            from ..engine import master as M
+            self.views.set_visible_child_name("album")
+            a.master_row.set_selected(M.ORDER.index("smart"))
+            self.toast(tr("as_smart_on"))
+        elif action == "export":
+            self.views.set_visible_child_name("album")
+            a.start()
+        elif action == "export_report":
+            self.views.set_visible_child_name("album")
+            txt = getattr(a, "_last_text", None)
+            if txt:
+                a.show_report(txt)
+        elif action == "open_export":
+            from . import common as C
+            d = (self.asst_done.get("export") or {}).get("out")
+            if d and os.path.isdir(d):
+                C.open_folder(self, d)
+        GLib.timeout_add(300, lambda: self.assistant.refresh() and False)
+
     def _smart_clean(self, mode):
         """Efekty → Smart Cleanup / Repair – wokale (przełącza na zakładkę Wokal)."""
         self.views.set_visible_child_name("vocal")
@@ -182,7 +271,7 @@ class MainWindow(Adw.ApplicationWindow):
             return
         data = dict(app="linux-project-mastering-audio", format=1, version=VERSION,
                     tab=self.views.get_visible_child_name(),
-                    vocal=self.vocal.get_state(), album=self.album.get_state())
+                    vocal=self.vocal.get_state(), album=self.album.get_state(), assistant=self.asst_done)
         try:
             with open(path + ".tmp", "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
@@ -212,7 +301,9 @@ class MainWindow(Adw.ApplicationWindow):
                          ("doctor", self.doctor), ("sc-both", lambda: self._smart_clean("both")),
                          ("sc-clean", lambda: self._smart_clean("clean")),
                          ("sc-repair", lambda: self._smart_clean("repair")),
-                         ("batch", lambda: v.batch_dialog())):
+                         ("batch", lambda: v.batch_dialog()),
+                         ("sreport", lambda: (self.views.set_visible_child_name("vocal"), v.smart_report())),
+                         ("sanalyze", lambda: (self.views.set_visible_child_name("vocal"), v.smart_analyze_all()))):
             a = Gio.SimpleAction.new(name, None)
             a.connect("activate", lambda *_a, cb=cb: cb())
             self.add_action(a)
@@ -367,9 +458,12 @@ class MainWindow(Adw.ApplicationWindow):
                 img.set_opacity(1.0 if k == self.vocal.album_preset else 0.0)
         submenu(fx, tr("fx_mastering"), "audio-speakers-symbolic", mrows, on_open=mark)
         submenu(fx, tr("fx_smartclean"), "edit-clear-all-symbolic", [
+            (tr("rp_an_menu"), "win.sanalyze", "system-search-symbolic", tr("rp_an_menu_d")),
+            Gtk.Separator(),
             (tr("scm_both"), "win.sc-both", "starred-symbolic", tr("scm_both_d")),
             (tr("scm_clean"), "win.sc-clean", "edit-cut-symbolic", tr("scm_clean_d")),
             (tr("scm_repair"), "win.sc-repair", "applications-engineering-symbolic", tr("scm_repair_d")),
+            (tr("rp_menu"), "win.sreport", "x-office-document-symbolic", tr("rp_menu_d")),
             Gtk.Separator(),
             (tr("sb_title") + "…", "win.batch", "view-list-bullet-symbolic", tr("sb_menu_d"))])
         item(fx, tr("dr_title") + "…", "win.doctor", "dialog-information-symbolic", tr("dr_menu_d"))
@@ -436,8 +530,14 @@ class MainWindow(Adw.ApplicationWindow):
             self.toast(f"{tr('error')}: {e}")
             return
         missing = []
-        self.vocal.set_state(data.get("vocal") or {}, missing)
-        self.album.set_state(data.get("album") or {}, missing)
+        a = data.get("assistant")
+        self.asst_done = a if isinstance(a, dict) else {}       # starsze projekty: brak = nic jeszcze nie zrobiono
+        for page, key in ((self.vocal, "vocal"), (self.album, "album")):
+            try:
+                page.set_state(data.get(key) or {}, missing)
+            except Exception as e:  # noqa: BLE001 – uszkodzony fragment projektu nie może wywrócić otwierania
+                L.log(f"projekt: część „{key}” uszkodzona – {e}", "error", tag="project")
+                self.toast(tr("project_part_bad", part=tr("tab_" + key)))
         if data.get("tab") in ("vocal", "album"):
             self.views.set_visible_child_name(data["tab"])
         self.project_path = path
@@ -498,6 +598,8 @@ class MainWindow(Adw.ApplicationWindow):
             self._reset_project()
 
     def _reset_project(self):
+        self.asst_done = {}
+        self.last_batch = None
         self.vocal.clear()
         self.album.clear()
         self.album.set_reference(None)

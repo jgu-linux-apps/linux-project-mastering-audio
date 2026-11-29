@@ -392,16 +392,18 @@ def load_vocal(path, fs_target=None):
     return x, fs
 
 
-def render_track(path, preset_key, fs_target, manual=None):
+def render_track(path, preset_key, fs_target, manual=None, smart=True):
     """Renderuje (z cache) suchą i mokrą wersję ścieżki. Zwraca (dry.wav, wet.wav, sekundy).
     preset_key == 'manual' -> ustawienia z suwaków (słownik `manual`, wchodzi do klucza cache)."""
     extra = json.dumps({**MANUAL_DEFAULT, **(manual or {})}, sort_keys=True) if preset_key == "manual" else ""
-    smart_tag = "" if preset_key in SM.SKIP else f"|smart{SM.VERSION}"   # Manual/Sample: stary klucz cache
+    smart_tag = "" if preset_key in SM.SKIP else (f"|smart{SM.VERSION}" if smart else "|nosmart")   # Manual/Sample: stary klucz
     key = hashlib.sha1(f"{path}|{os.path.getmtime(path)}|{preset_key}|{fs_target}|{extra}|v1{smart_tag}".encode()).hexdigest()[:16]
     d = os.path.join(CACHE, key)
     dry_p, wet_p = os.path.join(d, "dry.wav"), os.path.join(d, "wet.wav")
     name = os.path.basename(path)
     if os.path.exists(dry_p) and os.path.exists(wet_p):
+        from .common import touch
+        touch(d)
         L.log(f"{name}: {preset_key} z cache ({key})", tag="vocal")
         return dry_p, wet_p, sf.info(dry_p).duration
     t0 = time.time()
@@ -411,7 +413,7 @@ def render_track(path, preset_key, fs_target, manual=None):
     L.log(f"{name}: wczytano {len(x) / fs:.1f} s, {dsp.integrated_lufs(x, fs):.1f} LUFS, "
           f"szczyt {dsp.true_peak_db(x):.1f} dBTP", tag="vocal")
     p = get_preset(preset_key, manual)
-    dry = process_dry(x, fs, p, name)
+    dry = process_dry(x, fs, p, name, smart=smart)
     wet = render_wet(dry, fs, p, name)
     atomic_write(dry_p, dry, fs, "FLOAT")
     atomic_write(wet_p, wet, fs, "FLOAT")

@@ -4,6 +4,7 @@ clipped peaks / inverted channel. The preset keeps its character: its own EQ ban
 the corrections are relative to a neutral vocal and always clamped. Deterministic (no randomness).
 Not used for the Manual and Sample options."""
 import math
+import os
 from dataclasses import replace
 
 import numpy as np
@@ -115,13 +116,24 @@ def _pitch(m, fs):
     return detect_pitch(m, fs, hop_s=0.02)
 
 
-def redraw_clips(x, fs, thr, max_s=0.004):
+def flat_runs(col, thr, tol=1.0 / 32768, min_len=4):
+    """Clip runs that are really flat (samples equal within 1 step of 16-bit audio). A smooth wave top also has
+    >= 3 samples above 99.5 % of the peak – that is not clipping and must not be reported or 'repaired'."""
+    out = []
+    for s, e in _clip_runs(col, thr):
+        seg = np.abs(col[s:e])
+        if e - s >= min_len and seg.max() - seg.min() <= tol:
+            out.append((s, e))
+    return out
+
+
+def redraw_clips(x, fs, thr, max_s=0.004, flat_only=False, min_len=4):
     """In place: re-draws clipped tops (runs >= 3 samples at |x| >= thr) up to max_s long with a cubic curve
     through the neighbours. Returns (redrawn, [(channel, start, end) of longer runs – left alone])."""
     done, long_runs = 0, []
     for c in range(x.shape[1]):
         col = x[:, c]
-        for s, e in _clip_runs(col, thr)[:50000]:
+        for s, e in (flat_runs(col, thr, min_len=min_len) if flat_only else _clip_runs(col, thr))[:50000]:
             if e - s > int(fs * max_s):                  # longer than 4 ms – not a peak, leave it
                 long_runs.append((c, s, e))
                 continue
@@ -303,3 +315,29 @@ def breaths_post(x, mask):
 def _pitch_hop(m, fs):
     from .vocal import detect_pitch
     return detect_pitch(m, fs, hop_s=0.01)
+
+
+def report_data(path, preset_key, fs_target, manual=None, smart=True, name=""):
+    """Process-pool job for the SMART REPORT of one vocal: what was measured, what adapt() changed, loudness and
+    true peak before (recording) / after (Smart-processed dry track, from the render cache). Plain dict."""
+    from . import vocal as V
+    x, fs = V.load_vocal(path, fs_target)
+    a = analyze_vocal(x, fs)
+    p = V.get_preset(preset_key, manual)
+    notes = adapt(p, a)[1] if smart else []
+    before = dict(lufs=float(dsp.integrated_lufs(x, fs)), tp=float(dsp.true_peak_db(x)))
+    seconds = len(x) / fs
+    del x
+    dry, _wet, _d = V.render_track(path, preset_key, fs_target, manual, smart=smart)
+    import soundfile as sf
+    y, yfs = sf.read(dry, dtype="float32", always_2d=True)
+    after = dict(lufs=float(dsp.integrated_lufs(y, yfs)), tp=float(dsp.true_peak_db(y)))
+    clean = {k: (float(v) if isinstance(v, (int, float, np.floating)) else v) for k, v in a.items()}
+    if not clean.get("silent"):                       # report: count only flat (real) clipping, not smooth tops
+        xx, _f = V.load_vocal(path, fs_target)
+        pk = float(np.abs(xx).max())
+        n = sum(len(flat_runs(xx[:, c], pk * 0.995)) for c in range(xx.shape[1])) if pk > 0.5 else 0
+        clean["clip_runs"] = n if n >= 3 else 0
+        del xx
+    return dict(name=name or os.path.basename(path), a=clean, notes=notes, before=before, after=after, seconds=seconds,
+                preset=preset_key, smart_off=not smart)

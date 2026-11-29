@@ -13,12 +13,11 @@ import hashlib
 import os
 
 import numpy as np
-import soundfile as sf
 from scipy.interpolate import CubicSpline
 from scipy.ndimage import median_filter
 
 from . import smart as SM
-from .common import atomic_write
+from .common import atomic_write, load
 from .. import log as L
 
 VERSION = 1
@@ -129,7 +128,7 @@ def apply_clean(x, fs, op, wet=False):
 
 def cleanup_path(path):
     """Process-pool job: analysis of the (raw or repaired) vocal file -> (op or None, result dict)."""
-    x, fs = sf.read(path, dtype="float32", always_2d=True)
+    x, fs = load(path)
     res = analyze_cleanup(x, fs)
     op = clean_op(res)
     L.log(f"{os.path.basename(path)}: cleanup – head {res['head']:.2f} s, tail from {res['tail']:.2f} s, "
@@ -219,15 +218,17 @@ def repair_audio(x, fs):
     # clipped tops: flat runs (digital clipping at any level) or runs at the file's own peak
     flat = _flat_runs(x, fs)
     thr = peak * 0.995
-    if flat or (peak > 0.3 and any(SM._clip_runs(x[:, c], thr) for c in range(x.shape[1]))):
+    n_flat = sum(len(SM.flat_runs(x[:, c], thr)) for c in range(x.shape[1])) if peak > 0.3 else 0
+    if flat or n_flat >= 3:                            # real digital clipping repeats; 1–2 equal tops = chance
         before = x.copy()
-        long_runs = []
-        for lvl in sorted({round(v, 4) for v in flat} | ({thr} if peak > 0.3 else set()), reverse=True):
-            _d, lr = SM.redraw_clips(x, fs, lvl * 0.9999)
-            long_runs += lr
+        lvl = min(list(flat) + ([thr] if n_flat >= 3 else []))
+        # one pass, only flat (real) clips; a confirmed clip level (identical samples, repeated) -> 3 samples enough
+        _d, long_runs = SM.redraw_clips(x, fs, lvl * 0.9999, flat_only=True, min_len=3 if flat else 4)
         ch = np.any(before != x, axis=1)
         for s, e in _events(ch, int(0.05 * fs)):
             heavy = np.count_nonzero(ch[s:e]) > 0.15 * max(e - s, int(0.02 * fs))
+            if heavy:                                  # cannot be restored safely -> leave the original untouched
+                x[s:e] = before[s:e]
             rep.append(dict(t=s / fs, kind="clip_long" if heavy else "clip", fixed=not heavy))
             busy.append((s, e))
         del before
@@ -290,7 +291,7 @@ def repair_path(path):
     stem = os.path.splitext(os.path.basename(path))[0]
     d = os.path.join(CACHE, key)
     out = os.path.join(d, f"{stem}.wav")
-    x, fs = sf.read(path, dtype="float32", always_2d=True)
+    x, fs = load(path)
     y, rep = repair_audio(x, fs)
     fixed = sum(r["n"] for r in rep if r["fixed"])
     L.log(f"{os.path.basename(path)}: repair – {fixed} fixed, {sum(r['n'] for r in rep if not r['fixed'])} "
@@ -300,4 +301,14 @@ def repair_path(path):
     if not os.path.exists(out):
         os.makedirs(d, exist_ok=True)
         atomic_write(out, y, fs, "FLOAT")
+    else:
+        os.utime(d)
     return out, rep
+
+
+def analyze_track(path):
+    """Process-pool job for "Analyze all vocals": Repair + Cleanup analysis of one original file, nothing applied.
+    -> (repaired copy or None, repair report, clean op or None, cleanup result)."""
+    out, rep = repair_path(path)
+    op, res = cleanup_path(out or path)
+    return out, rep, op, res

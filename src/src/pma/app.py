@@ -98,6 +98,16 @@ class App(Adw.Application):
             f.result()
             step(0.4 + 0.4 * n / len(futs))
         self.ex = ex
+
+        def prune():
+            from .engine.common import prune_cache
+            try:
+                n, mb = prune_cache()
+                if n:
+                    L.log(f"cache: usunięto {n} starych wpisów, zwolniono {mb} MB", "ok", tag="cache")
+            except Exception as e:  # noqa: BLE001
+                L.log(f"cache: {e}", "warn", tag="cache")
+        threading.Thread(target=prune, daemon=True).start()
         step(0.85, tr("loading_ui"))
         from .ui import window  # noqa: F401
         rest = MIN_SPLASH - (time.time() - t0)

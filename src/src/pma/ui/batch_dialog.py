@@ -94,9 +94,14 @@ class BatchDialog(Adw.Window):
         self.report = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD_CHAR, monospace=True, visible=False,
                                    top_margin=8, bottom_margin=8, left_margin=8, right_margin=8)
         box.append(self.report)
+        rb = Gtk.Box(spacing=8)
         self.open_btn = Gtk.Button(label=tr("sb_open"), visible=False, halign=Gtk.Align.START)
         self.open_btn.connect("clicked", lambda *_: self.open_out())
-        box.append(self.open_btn)
+        self.rep_btn = Gtk.Button(label=tr("rp_menu"), visible=False)
+        self.rep_btn.connect("clicked", lambda *_: self.smart_report())
+        rb.append(self.rep_btn)
+        rb.append(self.open_btn)
+        box.append(rb)
         tv.set_content(Gtk.ScrolledWindow(child=box, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
         tv.add_bottom_bar(self._review_bar())
         self.set_content(tv)
@@ -246,14 +251,35 @@ class BatchDialog(Adw.Window):
     def accept(self):
         """Akceptuj: zaznaczone gotowe wyniki trafiają do projektu (wokal z projektu – podmieniony w miejscu,
         plik z dysku – nowa ścieżka). Preset Sample: obróbka już jest w pliku, nic nie liczy się drugi raz."""
-        picks = [(it["path"], it["res"]["out"], bool(it["preset"])) for it in self.items
-                 if it.get("res", {}).get("status") == "ok" and it.get("check") and it["check"].get_active()]
-        if not picks:
+        from ..engine import report as RP
+        from .smart_report import SmartReport, remove_items
+        ok = [it for it in self.items if it.get("res", {}).get("status") == "ok"]
+        take = [it for it in ok if it.get("check") and it["check"].get_active()]
+        if not take:
             return
         self.ab.stop()
-        n = self.page.batch_accept(picks)
-        self.page.win.toast(tr("sb_accepted", n=n))
-        self.close()
+        skip = [it for it in ok if it not in take]
+        picks = [(it["path"], it["res"]["out"], bool(it["preset"])) for it in take]
+        # sprzątanie: nieodebrane wyniki -> kosz; sumy „Wszystkie razem” z cache
+        gone = [RP.cleanup_item(it["res"]["out"], "trash") for it in skip]
+        mixdir = os.path.abspath(os.path.join(os.path.expanduser("~/.cache"), "linux-project-mastering-audio", "batch_mix"))
+        if os.path.isdir(mixdir) and os.listdir(mixdir):
+            gone.append(RP.cleanup_item(mixdir, "cache", tr("rp_cl_mix")))
+        acts = [dict(text=tr("rp_b_take", name=os.path.basename(it["res"]["out"])), kind="plan") for it in take]
+        acts += [dict(text=tr("rp_b_skip", name=os.path.basename(it["res"]["out"])), kind="kept") for it in skip]
+        rp = RP.finish(dict(title="SMART BATCH REPORT", context=tr("rp_ctx_batch_accept"), subject="", status="analysis",
+                            diagnostics=[], actions=acts, result=[], cleanup=dict(on_accept=gone),
+                            recommendation=dict(level="ok", text=tr("rp_rec_batch", n=len(take)))), tr, scored=False)
+
+        def go(_i):
+            n = self.page.batch_accept(picks)
+            k, size, sk = remove_items(gone, self.page.win.protected_paths() | {it["res"]["out"] for it in take})
+            self.page.win.toast(tr("sb_accepted", n=n) + (" · " + tr("rp_cl_done", n=k, size=RP.mb(size)) if k else "") +
+                                (" · " + tr("rp_cl_kept", n=sk) if sk else ""))
+            self.close()
+            return False
+        SmartReport(self, [rp], on_accept=go, on_reject=lambda _i: None, accept_label=tr("rp_accept"),
+                    reject_label=tr("rp_cancel")).present()
 
     # ------------------------------------------------------------------ materiały
     def pick_files(self):
@@ -349,7 +375,7 @@ class BatchDialog(Adw.Window):
         for it in self.items:
             it["status"] = "wait"
             it["icon"].set_from_icon_name(ICON["wait"])
-            for k in ("check", "play"):
+            for k in ("check", "play", "rep"):
                 if it.get(k):
                     it["row"].remove(it[k])
                     it[k] = None
@@ -375,9 +401,17 @@ class BatchDialog(Adw.Window):
             it = self.queue[0]
             est = it.setdefault("mb", est_mb(it["path"]))
             # pamięć: długie pliki nie startują razem (render ~4 MB na sekundę nagrania) – zawsze co najmniej jeden
-            if self.active and self.mem_used + est > J._avail_mb() * 0.7:
+            avail = J._avail_mb()
+            if self.active and self.mem_used + est > avail * 0.7:
                 break
             self.queue.pop(0)
+            if not self.active and est > avail * 0.9:      # nie zmieści się nawet sam – pomiń zamiast ryzykować
+                self.active += 1
+                self.mem_used += est
+                self._done(it, dict(path=it["path"], name=os.path.basename(it["path"]), status="skipped",
+                                    error="no_memory", need=est / 1024, free=avail / 1024, repair=[], kind=None,
+                                    preset=it["preset"]))
+                continue
             self.mem_used += est
             it["status"] = "run"
             it["icon"].set_from_icon_name(ICON["run"])
@@ -397,7 +431,8 @@ class BatchDialog(Adw.Window):
         try:
             r = fut.result()
         except Exception as e:  # noqa: BLE001 – np. proces roboczy padł (brak pamięci)
-            r = dict(path=it["path"], name=os.path.basename(it["path"]), status="error", error=str(e) or "worker",
+            r = dict(path=it["path"], name=os.path.basename(it["path"]), status="error",
+                     error=tr("sb_worker_died") if "Broken" in type(e).__name__ else (str(e) or "worker"),
                      repair=[], kind=None, preset=it["preset"])
         self._done(it, r)
         return False
@@ -419,6 +454,11 @@ class BatchDialog(Adw.Window):
             pb.connect("clicked", lambda *_b, it=it: self.review(it, play=True))
             it["play"] = pb
             it["row"].add_suffix(pb)
+            rb = Gtk.Button(icon_name="x-office-document-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("rp_menu"))
+            rb.add_css_class("flat")
+            rb.connect("clicked", lambda *_b, it=it: self.smart_report(it))
+            it["rep"] = rb
+            it["row"].add_suffix(rb)
             it["row"].add_suffix(chk)
             it["row"].set_activatable(True)
             it["row"].connect("activated", lambda *_r, it=it: self.review(it))
@@ -426,7 +466,8 @@ class BatchDialog(Adw.Window):
             it["row"].set_subtitle(GLib.markup_escape_text(f"{kind} → {tr('vp_' + r['preset'])} · "
                                                            f"{os.path.basename(r['out'])}"))
         else:
-            why = tr("sb_why_" + r["error"]) if r["error"] in ("too_short", "silent", "unreadable") else r["error"]
+            why = (tr("sb_why_no_memory", need=r.get("need", 0), free=r.get("free", 0)) if r["error"] == "no_memory"
+                   else tr("sb_why_" + r["error"]) if r["error"] in ("too_short", "silent", "unreadable") else r["error"])
             it["row"].set_subtitle(GLib.markup_escape_text(f"{tr('sb_skipped')} – {why}"))
         self._progress()
         self._fill()
@@ -476,7 +517,9 @@ class BatchDialog(Adw.Window):
         self.report.get_buffer().set_text(text)
         self.report.set_visible(True)
         self.open_btn.set_visible(any(r["status"] == "ok" for r in self.results))
+        self.rep_btn.set_visible(bool(self.results))
         ok = sum(r["status"] == "ok" for r in self.results)
+        self.page.win.last_batch = dict(n=len(self.items), ok=ok, err=len(self.results) - ok)
         L.log(f"smart batch: done {ok}/{len(self.items)}", "ok", tag="batch")
         self.page.win.toast(tr("sb_done", ok=ok, n=len(self.items)))
         self.progress.set_text(tr("sb_review"))
@@ -488,6 +531,24 @@ class BatchDialog(Adw.Window):
     def _accept_state(self):
         self.accept_btn.set_sensitive(not self.running and any(
             it.get("check") and it["check"].get_active() for it in self.items))
+
+    def smart_report(self, it=None):
+        """SMART REPORT każdego pliku; Weź / Nie bierz = ptaszek „do projektu”."""
+        from ..engine import report as RP
+        from .smart_report import SmartReport
+        done = [i for i in self.items if i.get("res")]
+        if not done:
+            return
+        reps = [RP.batch_file(i["res"], tr) for i in done]
+        start = done.index(it) if it in done else 0
+
+        def take(n, on):
+            c = done[n].get("check")
+            if c:
+                c.set_active(on)
+            return True                                   # okno raportu zostaje – można przejść do następnego
+        SmartReport(self, reps, on_accept=lambda n: take(n, True), on_reject=lambda n: take(n, False),
+                    accept_label=tr("rp_take"), reject_label=tr("rp_skip"), start=start).present()
 
     def open_out(self):
         Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(self.out_used).get_uri(), None)

@@ -135,6 +135,9 @@ class DoctorDialog(Adw.Window):
             return False
         st = self.state.setdefault(i, {})
         st.update(m=m, f=f, recipe=recipe)
+        note = getattr(self.win, "assistant_note", None)
+        if note:
+            note("doctor:" + self.ctx, self.items[i]["path"])
         it = self.items[i]
         if self.ctx == "vocal" and it.get("after"):          # Before = recording, After = Smart processing
             st["fixed"] = it["after"]

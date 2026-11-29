@@ -133,7 +133,8 @@ def report_text(results, tr):
     lines = [tr("sb_rep_head", ok=len(ok), n=len(results)), ""]
     for r in results:
         if r["status"] != "ok":
-            why = tr("sb_why_" + r["error"]) if r["error"] in ("too_short", "silent", "unreadable") else r["error"]
+            why = (tr("sb_why_no_memory", need=r.get("need", 0), free=r.get("free", 0)) if r["error"] == "no_memory"
+                   else tr("sb_why_" + r["error"]) if r["error"] in ("too_short", "silent", "unreadable") else r["error"])
             lines.append(f"✗ {r['name']}: {tr('sb_skipped')} – {why}")
             continue
         what = tr("sb_kind_" + r["kind"]) if r["kind"] else tr("sb_kind_track")
