@@ -146,11 +146,11 @@ def loudness_curves(path):
     from . import dsp
     from .common import atomic_write
     from .common import load
-    from .export import _decode
+    from .export import decode_native
     try:
         x, fs = load(path)
     except Exception:  # noqa: BLE001  (MP3 / MP4 – dekodowanie przez ffmpeg)
-        x, fs = _decode(path), 44100
+        x, fs = decode_native(path)
     mom = dsp._lufs_from_power(dsp._block_powers(x, fs, 0.4, 0.1))
     st = dsp.short_term(x, fs, 0.1)
     from .analysis import average_spectrum, band_frames

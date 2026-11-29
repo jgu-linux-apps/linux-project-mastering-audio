@@ -56,6 +56,15 @@ class ABPlayer(LiveMixer):
             self.play()
         self._notify()
 
+    def play(self):
+        """After stop() (e.g. Mastering Doctor opened) the pipeline is gone but the pair is known -> rebuild it,
+        so Play works again instead of silently doing nothing."""
+        if not self.pipe and self.paths and all(os.path.exists(p) for p in self.paths):
+            side = self.side
+            self.load(*self.paths, *self._gain_db)
+            self.set_side(side)
+        super().play()
+
     def recover(self, pos):
         side = self.side
         self.playing = False

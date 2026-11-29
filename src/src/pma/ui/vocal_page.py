@@ -99,6 +99,7 @@ class VocalPage(Gtk.Box):
         self.clipboard = None              # (ścieżka źródłowa, od, do) – sekundy czasu ścieżki
         self._quiet = 0                    # >0: zmiana z osi czasu / cofania – suwak nie zapisuje jej drugi raz
         self._pend = {}                    # (rodzaj, id) -> (obiekt, wartość przed zmianą, timer)
+        self._redo = []                    # entries that restore undone states (Ctrl+Shift+Z / Ctrl+Y)
         self._undo = []                    # (rodzaj, obiekt, poprzednia wartość) – Ctrl+Z cofa ostatnią zmianę
         self.fs = None
         self.album_preset = "studio"
@@ -577,91 +578,20 @@ class VocalPage(Gtk.Box):
             return
         if self.busy:
             return
-        if act == "undo":
+        if act in ("undo", "redo"):
             self._flush_pending()
-            while self._undo:
-                kind, obj, old = self._undo.pop()
-                if kind == "batch":                                      # kilka zmian naraz -> cofnij wszystkie
-                    for e in obj:
-                        self._undo.append(e)
-                    for _e in obj:
-                        self.tl_action("undo")
-                    return
-                if kind == "offsets":                                     # przesunięcie całej grupy
-                    for o, prev in obj:
-                        if o is self.backing or o in self._all():
-                            self._tl_offset(o, prev)
-                    self.timeline.selection = None
-                    self.win.toast(tr("tl_undone_offset"))
-                    self.timeline.queue_draw()
-                    return
-                if kind == "ops":
-                    tracks = [t for t in (obj if isinstance(obj, tuple) else (obj,))
-                              if (t in self._all() or t is self.backing) and t.ops]
-                    if not tracks:
-                        continue
-                    for t in tracks:
-                        t.ops.pop()
-                    for t in dict.fromkeys(tracks):
-                        self._post(t)
-                    L.log(f"cofnięto edycję ({len(tracks)} {plural(len(tracks), 'stem', 'pl')})", tag="edit")
-                    self.win.toast(tr("tl_undone_ops"))
-                    self.timeline.queue_draw()
-                    return
-                if kind == "track_add":                                  # cofnij dodanie ścieżki (skrecz z presetu)
-                    if obj in self.tracks:
-                        self.remove(obj, undo=False)
-                    self.win.toast(tr("tl_undone_track_add"))
-                    return
-                if kind == "track_del":                                  # przywróć usuniętą ścieżkę
-                    if obj not in self.tracks:
-                        self.tracks.insert(min(old, len(self.tracks)), obj)
-                        self._rebuild()
-                        self._remix()
-                        self._update()
-                    self.win.toast(tr("tl_undone_track_del"))
-                    return
-                if kind == "clip_add":                                   # cofnij wklejenie klipów
-                    for c in obj:
-                        if c in c.parent.clips:
-                            c.parent.clips.remove(c)
-                    self._clips_changed()
-                    self.win.toast(tr("tl_undone_ops"))
-                    return
-                if kind == "clip_del":
-                    for c in obj:
-                        if c.parent in self.tracks and c not in c.parent.clips:
-                            c.parent.clips.append(c)
-                    self._clips_changed()
-                    self.win.toast(tr("tl_undone_ops"))
-                    return
-                if obj is not self.backing and obj not in self._all():
-                    continue                                    # ścieżkę usunięto – pomiń
-                if kind == "offset":
-                    self._tl_offset(obj, old)
-                elif kind == "smart_off":
-                    obj.smart_off = old
-                    for o in [obj] + obj.clips:
-                        self._render(o)
-                elif kind == "repair":
-                    obj.repaired = old
-                    for o in [obj] + obj.clips:
-                        self._render(o)
-                elif kind == "volume":
-                    self._tl_volume(obj, old)
-                elif kind == "fx":
-                    self._quiet += 1
-                    obj.w["fx"].set_value(old)
-                    self._quiet -= 1
-                elif kind == "mute":
-                    self._tl_mute(obj, old)
-                elif kind == "solo":
-                    self._tl_solo(obj, old)
-                L.log(f"{os.path.basename(obj.path)}: cofnięto ({kind})", tag="edit")
-                self.win.toast(tr("tl_undone_" + kind))
+            src, dst = (self._undo, self._redo) if act == "undo" else (self._redo, self._undo)
+            while src:
+                entry = src.pop()
+                res = self._revert(entry)
+                if res is None:
+                    continue                                    # target no longer exists – skip it
+                inverse, key = res
+                dst.append(inverse)
+                self.win.toast(tr(("tl_undone_" if act == "undo" else "tl_redone_") + key))
                 self.timeline.queue_draw()
                 return
-            self.win.toast(tr("tl_nothing_undo"))
+            self.win.toast(tr("tl_nothing_" + act))
             return
         if act == "delete" and not self.timeline.selection and isinstance(self.timeline.selected, Clip):
             c = self.timeline.selected                                   # Delete na klipie = usuń klip
@@ -1668,10 +1598,107 @@ class VocalPage(Gtk.Box):
             cur = {"volume": "volume_db", "fx": "fx", "offset": "offset_ms"}[key[0]]
             if getattr(o, cur) != old:
                 self._undo.append((key[0], o, old))
+                self._redo.clear()
+
+    _VAL_ATTR = {"offset": "offset_ms", "volume": "volume_db", "fx": "fx", "mute": "mute", "solo": "solo",
+                 "smart_off": "smart_off", "repair": "repaired"}
+
+    def _revert(self, entry):
+        """Restore the state stored in a history entry. Returns (entry that restores the state from before this call,
+        toast key) or None when the target no longer exists. Every inverse stores the exact objects/values that were
+        replaced (no recomputation), so undo -> redo -> undo walks between identical states."""
+        kind, obj, old = entry
+        if kind == "batch":                                             # several changes at once -> all of them
+            inv = []
+            for e in reversed(obj):
+                r = self._revert(e)
+                if r is not None:
+                    inv.append(r[0])
+            return (("batch", tuple(reversed(inv)), None), "ops") if inv else None
+        if kind == "offsets":                                           # whole group moved
+            live = [(o, prev) for o, prev in obj if o is self.backing or o in self._all()]
+            if not live:
+                return None
+            inv = tuple((o, o.offset_ms) for o, _p in live)
+            for o, prev in live:
+                self._tl_offset(o, prev)
+            self.timeline.selection = None
+            return ("offsets", inv, None), "offset"
+        if kind == "ops":                                               # drop the last edit op (kept for redo)
+            tracks = [t for t in (obj if isinstance(obj, tuple) else (obj,))
+                      if (t in self._all() or t is self.backing) and t.ops]
+            if not tracks:
+                return None
+            popped = [(t, t.ops.pop()) for t in tracks]
+            for t in dict.fromkeys(tracks):
+                self._post(t)
+            L.log(f"edycja cofnięta/ponowiona ({len(tracks)} {plural(len(tracks), 'stem', 'pl')})", tag="edit")
+            return ("ops_add", tuple(popped), None), "ops"
+        if kind == "ops_add":                                           # redo: put the same op objects back
+            live = [(t, op) for t, op in obj if t in self._all() or t is self.backing]
+            if not live:
+                return None
+            for t, op in live:
+                t.ops.append(op)
+            for t in dict.fromkeys(t for t, _op in live):
+                self._post(t)
+            return ("ops", tuple(t for t, _op in live), None), "ops"
+        if kind == "track_add":                                         # remove the added track
+            if obj not in self.tracks:
+                return None
+            idx = self.tracks.index(obj)
+            self.remove(obj, undo=False)
+            return ("track_del", obj, idx), "track_add"
+        if kind == "track_del":                                         # bring the deleted track back
+            if obj in self.tracks:
+                return None
+            self.tracks.insert(min(old, len(self.tracks)), obj)
+            self._rebuild()
+            self._remix()
+            self._update()
+            return ("track_add", obj, None), "track_del"
+        if kind == "clip_add":                                          # remove pasted clips
+            live = tuple(c for c in obj if c in c.parent.clips)
+            if not live:
+                return None
+            for c in live:
+                c.parent.clips.remove(c)
+            self._clips_changed()
+            return ("clip_del", live, None), "ops"
+        if kind == "clip_del":                                          # bring deleted clips back
+            live = tuple(c for c in obj if c.parent in self.tracks and c not in c.parent.clips)
+            if not live:
+                return None
+            for c in live:
+                c.parent.clips.append(c)
+            self._clips_changed()
+            return ("clip_add", live, None), "ops"
+        if kind not in self._VAL_ATTR or (obj is not self.backing and obj not in self._all()):
+            return None                                                 # track removed – skip
+        cur = getattr(obj, self._VAL_ATTR[kind])
+        if kind == "offset":
+            self._tl_offset(obj, old)
+        elif kind in ("smart_off", "repair"):
+            setattr(obj, self._VAL_ATTR[kind], old)
+            for o in [obj] + obj.clips:
+                self._render(o)
+        elif kind == "volume":
+            self._tl_volume(obj, old)
+        elif kind == "fx":
+            self._quiet += 1
+            obj.w["fx"].set_value(old)
+            self._quiet -= 1
+        elif kind == "mute":
+            self._tl_mute(obj, old)
+        elif kind == "solo":
+            self._tl_solo(obj, old)
+        L.log(f"{os.path.basename(obj.path)}: cofnięto/ponowiono ({kind})", tag="edit")
+        return (kind, obj, cur), kind
 
     def _push_undo(self, entry):
         self._flush_pending()
         self._undo.append(entry)
+        self._redo.clear()                 # a new change after undo ends the redo branch
 
     def _note(self, kind, obj, old):
         """Zmiana suwakiem na karcie -> do cofania (Ctrl+Z). Przeciąganie suwaka to jedna zmiana:
@@ -1688,6 +1715,7 @@ class VocalPage(Gtk.Box):
             cur = {"volume": "volume_db", "fx": "fx", "offset": "offset_ms"}[kind]
             if getattr(obj, cur) != first:
                 self._undo.append((kind, obj, first))
+                self._redo.clear()
             return False
         self._pend[key] = (obj, first, GLib.timeout_add(600, commit))
 

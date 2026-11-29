@@ -460,8 +460,8 @@ def prepare_backing(path, fs_target):
     try:
         x, fs = load(path)
     except Exception:  # noqa: BLE001  (MP3 / MP4 – przez ffmpeg)
-        from .export import _decode
-        x, fs = _decode(path), 44100
+        from .export import decode_native
+        x, fs = decode_native(path)
     x = _ensure_stereo(to_rate(x, fs, fs_target))
     lufs = dsp.integrated_lufs(x, fs_target)
     g = BACKING_LUFS - lufs if lufs > -70 else 0.0

@@ -49,6 +49,25 @@ def _decode(path, rate=None):
     return np.frombuffer(p.stdout, dtype=np.float32).reshape(-1, 2)
 
 
+def source_rate(path):
+    """Sample rate of the first audio stream (ffprobe); None when it cannot be read."""
+    probe = shutil.which("ffprobe") or "ffprobe"
+    try:
+        p = subprocess.run([probe, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate",
+                            "-of", "default=nw=1:nk=1", path], capture_output=True, text=True, check=True, timeout=30)
+        r = int(p.stdout.split()[0])
+        return r if 8000 <= r <= 768000 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def decode_native(path, fallback=48000):
+    """ffmpeg decode at the file's own sample rate -> (x, fs). The rate passed to ffmpeg is the rate returned,
+    so the two can never disagree (no hard-coded 44100)."""
+    fs = source_rate(path) or fallback
+    return _decode(path, fs), fs
+
+
 def _encode(fmt, wav_path, out_path, cover, tags):
     src_codec = []
     if fmt == "mp4" and FDKAAC:

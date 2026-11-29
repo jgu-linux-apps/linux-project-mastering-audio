@@ -584,6 +584,9 @@ class Timeline(AlbumChart):
             act = "cut"
         elif ctrl and keyval in (Gdk.KEY_v, Gdk.KEY_V):
             act = "paste"
+        elif ctrl and (keyval in (Gdk.KEY_y, Gdk.KEY_Y)
+                       or (keyval in (Gdk.KEY_z, Gdk.KEY_Z) and state & Gdk.ModifierType.SHIFT_MASK)):
+            act = "redo"
         elif ctrl and keyval in (Gdk.KEY_z, Gdk.KEY_Z):
             act = "undo"
         elif keyval in (Gdk.KEY_Delete, Gdk.KEY_BackSpace):

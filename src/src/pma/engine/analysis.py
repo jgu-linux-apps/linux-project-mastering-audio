@@ -25,8 +25,8 @@ def _load_any(path):
     try:
         return load(path)
     except Exception:  # noqa: BLE001  (MP3 / MP4 – przez ffmpeg)
-        from .export import _decode
-        return _decode(path), 44100
+        from .export import decode_native
+        return decode_native(path)
 
 
 def _band_matrix(freqs):
@@ -97,6 +97,8 @@ def analyze_reference(path):
     r = dict(path=path, lufs=dsp.integrated_lufs(x, fs), loud=loud_level(x, fs), lra=dsp.loudness_range(x, fs),
              true_peak=dsp.true_peak_db(x), spectrum=average_spectrum(band_frames(x, fs, 0.25, 0.4)).tolist(),
              duration=len(x) / fs)
+    from .refmatch import profile_signal
+    r["profile"] = profile_signal(x, fs, path)          # 0.27: stereo, crest, transients, confidence (same decode)
     L.log(f"referencja {os.path.basename(path)}: {r['lufs']:.1f} LUFS, LRA {r['lra']:.1f}, "
           f"szczyt {r['true_peak']:+.1f} dBTP", "ok", tag="ref")
     return r

@@ -248,9 +248,25 @@ def apply_fixes(x, fs, fx, name=""):
         x = np.stack([mid + side, mid - side], axis=1).astype(np.float32)
     if fx.get("eq"):
         x = dsp.apply_sos(x, dsp.eq_chain(fs, fx["eq"]))
+    tp_in = dsp.true_peak_db(x) if fx.get("glue") else None
+    if fx.get("glue"):                  # Smart Reference Matching: gentle, slow-attack glue (keeps the transients)
+        thr, ratio = fx["glue"]
+        lw = dsp.integrated_lufs(x, fs)
+        if lw > -69:
+            g = dsp.undb(-14.0 - lw)
+            x, _gr = dsp.compressor((x * g).astype(np.float32), fs, thr, ratio, 30.0, 250.0, knee_db=8.0)
+            x = (x / g).astype(np.float32)
+    if fx.get("width"):                 # Smart Reference Matching: side gain above 120 Hz (zero-phase, bass untouched)
+        mid, side = (x[:, 0] + x[:, 1]) / 2, (x[:, 0] - x[:, 1]) / 2
+        hi = signal.sosfiltfilt(signal.butter(2, 120, "highpass", fs=fs, output="sos"), side)
+        side = side + (dsp.undb(fx["width"]) - 1.0) * hi
+        x = np.stack([mid + side, mid - side], axis=1).astype(np.float32)
     l1 = dsp.integrated_lufs(x, fs)
     if l0 > -69 and l1 > -69:
         x = (x * dsp.undb(l0 - l1)).astype(np.float32)      # same loudness: fair before/after
+    if tp_in is not None and dsp.true_peak_db(x) > tp_in + 0.1:
+        x, _gr = dsp.limiter(x, fs, ceiling_db=min(tp_in, 0.0) if tp_in > -0.5 else tp_in)   # glue + make-up
+        x = np.asarray(x, dtype=np.float32)                 # must not raise the peaks (or add overs) of the source
     L.log(f"{name}: doctor – applied {', '.join(sorted(fx))}", tag="doctor")
     return x
 
@@ -270,7 +286,8 @@ def fix_path(path, recipe, fixed_keys=()):
     """Process-pool job: renders the corrected copy into the cache (same file stem, WAV float) and re-checks it.
     Returns (fixed path, measurements after, findings after)."""
     from .common import load
-    key = hashlib.sha1(f"{path}|{os.path.getmtime(path)}|{sorted(recipe.items())}|v{VERSION}".encode()).hexdigest()[:16]
+    tag = "|g2" if recipe.get("glue") else ""          # glue peak guard (0.27) – older recipes keep their keys
+    key = hashlib.sha1(f"{path}|{os.path.getmtime(path)}|{sorted(recipe.items())}|v{VERSION}{tag}".encode()).hexdigest()[:16]
     d = os.path.join(CACHE, key)
     out = os.path.join(d, os.path.splitext(os.path.basename(path))[0] + ".wav")
     x, fs = load(path)

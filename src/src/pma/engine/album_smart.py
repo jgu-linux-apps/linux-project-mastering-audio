@@ -41,24 +41,40 @@ def _zones(spec):
 def analyze_track(path):
     """Pool job: tonal zones (whole song + 8 s sections), PLR, LRA, loudness."""
     x, fs = A._load_any(path)
+    return analyze_signal(x, fs, path)
+
+
+def analyze_signal(x, fs, path, keep_spectrum=False):
+    """analyze_track on already loaded audio (refmatch.profile reuses it without a second decode)."""
     fr = np.asarray(A.band_frames(x, fs, hop_s=0.1, win_s=0.2), dtype=np.float32)
     spec = A.average_spectrum(fr)
     tot = 10 * np.log10((10 ** (fr / 10)).sum(axis=1) + 1e-12)
     loud = tot > tot.max() - 20
-    segs = []
+    segs, seg_info = [], []
     for s in range(0, len(fr) - 40, 80):
         sel = loud[s:s + 80]
         if sel.sum() >= 25:
             segs.append(_zones(A.average_spectrum(fr[s:s + 80][sel])))
+            seg_info.append((round(s * 0.1, 1), round(float(np.median(tot[s:s + 80][sel])), 2)))
     lufs = dsp.integrated_lufs(x, fs)
     st = dsp.short_term(x, fs, 0.5)
     st = st[st > -60]
     tp = dsp.true_peak_db(x)
     r = dict(path=path, zones=_zones(spec), segments=segs, lufs=lufs, tp=tp, lra=dsp.loudness_range(x, fs),
              plr=tp - (float(np.percentile(st, 95)) if st.size else lufs), seconds=len(x) / fs)
+    if keep_spectrum:
+        r["spectrum"] = [float(v) for v in spec]
+        r["seg_info"] = seg_info                        # (start s, median level dB) per 8 s section
+        act = np.nonzero(tot > tot.max() - 50)[0]       # active span: leading / trailing silence left out
+        r["active"] = (round(float(act[0]) * 0.1, 1), round(float(act[-1] + 1) * 0.1, 1)) if act.size else (0.0, 0.0)
     L.log(f"{os.path.basename(path)}: smart album – " + ", ".join(f"{k} {v:+.1f}" for k, v in r["zones"].items())
           + f", PLR {r['plr']:.1f}, LRA {r['lra']:.1f}", tag="album")
     return r
+
+
+def _zones_mean(segs):
+    """Mean zone levels of several 8 s sections (None when there are none)."""
+    return {k: float(np.mean([g[k] for g in segs])) for k in ZONE_KEYS} if segs else None
 
 
 def _wmedian(v, w):
@@ -99,15 +115,18 @@ def _persist(a, k, dev):
     return hit / len(segs)
 
 
-def plan_track(a, target, base_key=BASE, n_tracks=2):
-    """Per-song chain + human-readable notes. notes: list of (kind, zone/None, value)."""
+def plan_track(a, target, base_key=BASE, n_tracks=2, tone_done=False):
+    """Per-song chain + human-readable notes. notes: list of (kind, zone/None, value).
+    tone_done: the tone was already matched (Smart Reference Matching) -> no second tonal correction here."""
     base = M.PRESETS[base_key]
     eq, notes = list(base.eq), []
+    if tone_done:
+        notes.append(("ref_tone", None, 0.0, None))
     devs = {k: a["zones"][k] - target["zones"][k] for k in ZONE_KEYS}
     off = float(np.median(list(devs.values())))          # common offset = normalization artefact, not tone
     devs = {k: d - off for k, d in devs.items()}
     main = max(abs(d) for d in devs.values())
-    for k, _lo, _hi, (typ, f0, q, gmax) in ZONES:
+    for k, _lo, _hi, (typ, f0, q, gmax) in ZONES if not tone_done else ():
         dev = devs[k]
         if abs(dev) < 0.5 * main:          # side effect of the main difference (zones are relative), not its own
             continue
@@ -135,11 +154,12 @@ def plan_track(a, target, base_key=BASE, n_tracks=2):
     return p, notes
 
 
-def plan_album(analyses, reference=None, base_key=None):
-    """{path: (MasterPreset, notes)} + target. base_key: None -> BASE (or the Reference Track suggestion)."""
+def plan_album(analyses, reference=None, base_key=None, tone_done=()):
+    """{path: (MasterPreset, notes)} + target. base_key: None -> BASE (or the Reference Track suggestion).
+    tone_done: paths whose tone Smart Reference Matching already corrected (no double correction)."""
     target = album_target(analyses, reference)
     base_key = base_key or BASE
-    out = {a["path"]: plan_track(a, target, base_key, len(analyses)) for a in analyses}
+    out = {a["path"]: plan_track(a, target, base_key, len(analyses), a["path"] in tone_done) for a in analyses}
     return out, target
 
 
@@ -193,7 +213,7 @@ def report(results, analyses, plan, target, tr):
     for n, r in enumerate(results, 1):
         notes = plan.get(r["info"].path, (None, []))[1]
         weight.append((sum(abs(g) for kind, _k, g, _d in notes if kind == "eq") + 1.0 * sum(
-            1 for kind, *_ in notes if kind != "eq"), n))
+            1 for kind, *_ in notes if kind not in ("eq", "ref_tone")), n))
     top = [n for w, n in sorted(weight, reverse=True) if w > 0][:3]
     lines.append(tr("sa_top", tracks=", ".join(f"{n:02d}" for n in top)) if top else tr("sa_top_none"))
     lines += ["", tr("sa_per_track")]

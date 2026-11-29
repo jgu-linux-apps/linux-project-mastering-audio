@@ -105,6 +105,26 @@ class SmartReport(Adw.Window):
         ctx.add_css_class("dim-label")
         ctx.add_css_class("caption")
         b.append(ctx)
+        if r.get("intro"):                                   # e.g. the Reference Track: name, length, format…
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            card.add_css_class("card")
+            card.add_css_class("sr-card")
+            hl = Gtk.Label(label=r.get("intro_title", ""), xalign=0)
+            hl.add_css_class("heading")
+            card.append(hl)
+            g = Gtk.Grid(column_spacing=18, row_spacing=2)
+            for n_, (k, v) in enumerate(r["intro"]):
+                a_ = Gtk.Label(label=k, xalign=0)
+                a_.add_css_class("dim-label")
+                a_.add_css_class("caption")
+                g.attach(a_, 0, n_, 1, 1)
+                v_ = Gtk.Label(label=v, xalign=0, wrap=True, hexpand=True)
+                v_.add_css_class("caption")
+                g.attach(v_, 1, n_, 1, 1)
+            card.append(g)
+            b.append(card)
+        if r.get("listen"):
+            b.append(self._listen(r["listen"]))
         if r.get("history"):
             h = Gtk.Label(label=r["history"], xalign=0, wrap=True)
             h.add_css_class("caption")
@@ -116,7 +136,7 @@ class SmartReport(Adw.Window):
             card.add_css_class("card")
             card.add_css_class("sr-card")
             top = Gtk.Box()
-            lab = Gtk.Label(label=tr("rp_score"), xalign=0, hexpand=True)
+            lab = Gtk.Label(label=tr(r.get("score_title", "rp_score")), xalign=0, hexpand=True)
             lab.add_css_class("heading")
             top.append(lab)
             if r.get("score") is not None:
@@ -139,7 +159,7 @@ class SmartReport(Adw.Window):
             b.append(card)
         # 1. found
         if r.get("diagnostics"):
-            b.append(self._head("rp_h_found"))
+            b.append(self._head(r.get("heads", {}).get("found", "rp_h_found")))
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             for d in r["diagnostics"]:
                 cls, icon, key = STATE[d["state"]]
@@ -157,7 +177,7 @@ class SmartReport(Adw.Window):
             b.append(Gtk.Separator())
         # 2. done
         if r.get("actions"):
-            b.append(self._head("rp_h_done"))
+            b.append(self._head(r.get("heads", {}).get("done", "rp_h_done")))
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             for a in r["actions"]:
                 icon, cls, key = ACT[a["kind"]]
@@ -179,7 +199,8 @@ class SmartReport(Adw.Window):
         if r.get("result"):
             b.append(self._head("rp_h_result"))
             grid = Gtk.Grid(column_spacing=24, row_spacing=4)
-            for n, (h, k) in enumerate(((tr("rp_before"), "before"), (tr("rp_after"), "after"))):
+            heads = r.get("result_heads") or (tr("rp_before"), tr("rp_after"))
+            for n, (h, k) in enumerate(((heads[0], "before"), (heads[1], "after"))):
                 lb = Gtk.Label(label=h, xalign=0)
                 lb.add_css_class("dim-label")
                 lb.add_css_class("caption")
@@ -264,6 +285,36 @@ class SmartReport(Adw.Window):
             tv.add_css_class("caption")
             ex.set_child(tv)
             b.append(ex)
+
+    def _listen(self, ls):
+        """Before / After, loudness matched for listening only (the exported material is not changed)."""
+        from .abplayer import ABPlayer
+        if getattr(self, "_ab", None) is None:
+            self._ab = ABPlayer()
+            self.connect("close-request", lambda *_: (self._ab.stop(), False)[1])
+        ab = self._ab
+        ga, gb, _ref = ABPlayer.matched_gains(ls["a_lufs"], ls["b_lufs"])
+        if ab.paths != (ls["a"], ls["b"]):
+            ab.stop()
+            ab.paths, ab._gain_db, ab.side = (ls["a"], ls["b"]), (ga, gb), "b"
+        box = Gtk.Box(spacing=8)
+        box.add_css_class("card")
+        box.add_css_class("sr-card")
+        play = Gtk.Button(icon_name="media-playback-start-symbolic", tooltip_text=tr("play"))
+        play.add_css_class("circular")
+        play.connect("clicked", lambda *_: ab.toggle())
+        box.append(play)
+        a = Gtk.ToggleButton(label=ls.get("a_label", tr("rp_before")), active=ab.side == "a")
+        bb = Gtk.ToggleButton(label=ls.get("b_label", tr("rp_after")), active=ab.side != "a", group=a)
+        a.connect("toggled", lambda w: w.get_active() and ab.set_side("a"))
+        bb.connect("toggled", lambda w: w.get_active() and ab.set_side("b"))
+        box.append(a)
+        box.append(bb)
+        lb = Gtk.Label(label=tr("rp_listen_matched", d=abs(ga - gb)), xalign=0, wrap=True, hexpand=True)
+        lb.add_css_class("caption")
+        lb.add_css_class("dim-label")
+        box.append(lb)
+        return box
 
     def _head(self, key):
         lb = Gtk.Label(label=tr(key), xalign=0)

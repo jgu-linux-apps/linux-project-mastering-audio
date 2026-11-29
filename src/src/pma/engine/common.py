@@ -11,7 +11,7 @@ from . import dsp
 CEILING_DBTP = -1.0
 
 
-DECODE_RATE = 48000      # pliki, których libsndfile nie czyta (M4A, AAC, Opus…), dekoduje ffmpeg do tej częstotliwości
+DECODE_RATE = 48000      # fallback rate for ffmpeg decoding when ffprobe cannot read the file's own rate
 
 
 def load(path):
@@ -19,8 +19,8 @@ def load(path):
     try:
         x, fs = sf.read(path, dtype="float32", always_2d=True)
     except Exception:  # noqa: BLE001
-        from .export import _decode
-        x, fs = _decode(path, DECODE_RATE), DECODE_RATE
+        from .export import decode_native
+        x, fs = decode_native(path, DECODE_RATE)
     if x.shape[1] > 2:
         x = x[:, :2]
     return finite(x, path), fs
@@ -82,6 +82,24 @@ def atomic_write(path, data, fs, subtype="FLOAT"):
         raise
 
 
+
+def atomic_json(path, obj):
+    """JSON cache entry written via a unique temp file + os.replace (several pool workers may write at once)."""
+    import json
+    import uuid
+    tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(obj, f)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 CACHE_ROOT = os.path.join(os.path.expanduser("~/.cache"), "linux-project-mastering-audio")
 
 
@@ -125,7 +143,7 @@ def prune_cache(root=CACHE_ROOT, max_gb=20.0, max_age_days=30, keep_h=24):
             continue
         for e in os.scandir(d):
             try:
-                if e.name.endswith(".tmp.wav") and now - e.stat().st_mtime > 3600:
+                if e.name.endswith((".tmp.wav", ".tmp")) and now - e.stat().st_mtime > 3600:
                     freed += e.stat().st_size
                     os.remove(e.path)
                     removed += 1

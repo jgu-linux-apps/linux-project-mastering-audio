@@ -15,6 +15,8 @@ material was left as is; detecting is not fixing (kinds above); the score exists
 it is 100 minus listed penalties (shown under technical details); a re-run on unchanged material is reported as
 'unchanged', not as new work. `tr` is passed in, so the module has no GTK dependency (tested without a display)."""
 
+import numpy as np
+
 PENALTY = {"good": 0, "none": 0, "na": 0, "light": 4, "fix": 10, "bad": 20}
 
 
@@ -392,3 +394,198 @@ def plan_summary(reps, tr, cleanup=None):
     r["recommendation"] = dict(level="attention" if fails else "ok",
                                text=tr("rp_rec_apply_all", n=n_plan) if n_plan else tr("rp_rec_plan_none"))
     return finish(r, tr, scored=False)
+
+
+# ------------------------------------------------------------------ Smart Reference Matching 0.27
+_SIG_STATE = {"none": "good", "minor": "light", "notable": "fix", "major": "bad"}
+
+
+def reference_analysis(name, src, ref, c, tr, ref_name="", error=None):
+    """Analysis-only report: measurements of the song and the reference (separately), the loudness-matched
+    differences with their significance, the confidence and what could not be compared. Nothing is changed."""
+    r = dict(title="SMART REFERENCE REPORT", context=tr("rm_ctx", ref=ref_name), subject=name, status="nothing",
+             modifies=False)
+    if ref:
+        r.update(intro=ref_intro(ref, tr), intro_title=tr("rm_h_ref_info"), heads=dict(found="rm_h_analysis"))
+    if error:
+        r.update(status="error", diagnostics=[], result=[],
+                 actions=[dict(text=tr("rm_failed", e=str(error)[:120]), kind="failed")])
+        return finish(r, tr, scored=False)
+    dg = []
+    for d in c["diffs"]:
+        k = d["key"]
+        lab = tr("rm_z_" + k) if d["group"] == "tone" else tr("rm_d_" + k)
+        val = f"×{d['value']:.2f}" if d["unit"] == "×" else f"{d['value']:+.{2 if k == 'corr' else 1}f} {d['unit']}".rstrip()
+        note = val + " · " + tr("rm_sig_" + d["sig"])
+        if d.get("persist", 1.0) < 0.6 and abs(d["value"]) >= 1:
+            note += " · " + tr("rm_unsteady")
+        dg.append(dict(label=lab, state=_SIG_STATE[d["sig"]], note=note))
+    acts = [dict(text=tr("rm_loud_note", d=c["loudness"]["offset"]), kind="info")]
+    sec = c.get("sections")
+    if sec:
+        big = max(sec["loud"].items(), key=lambda kv: abs(kv[1]))
+        acts.append(dict(text=tr("rm_sec_loud", zone=tr("rm_z_" + big[0]), d=big[1]), kind="info"))
+        if sec.get("quiet"):
+            bq = max(sec["quiet"].items(), key=lambda kv: abs(kv[1]))
+            acts.append(dict(text=tr("rm_sec_quiet", zone=tr("rm_z_" + bq[0]), d=bq[1]), kind="info"))
+    for u in c["uncomparable"]:
+        acts.append(dict(text=tr("rm_u_" + u), kind="kept"))
+    acts.append(dict(text=tr("rm_no_dsp"), kind="kept", all=True))
+    conf = c["conf"]
+    level = "high" if conf >= 0.75 else "medium" if conf >= 0.5 else "low"
+    f = lambda v, u="": f"{v:.1f}{u}"  # noqa: E731
+    res = [dict(label="LUFS (integrated)", before=f(src["lufs"]), after=f(ref["lufs"])),
+           dict(label="LUFS short-term P10/P50/P95", before="/".join(f(v) for v in src["st_lufs"] or []),
+                after="/".join(f(v) for v in ref["st_lufs"] or [])),
+           dict(label="True Peak", before=f(src["tp"], " dBTP"), after=f(ref["tp"], " dBTP")),
+           dict(label="LRA", before=f(src["lra"], " LU"), after=f(ref["lra"], " LU")),
+           dict(label="Crest (PLR)", before=f(src["crest"], " dB"), after=f(ref["crest"], " dB")),
+           dict(label=tr("rm_r_rate"), before=f"{src['fs']} Hz · {'mono' if src['mono'] else 'stereo'}",
+                after=f"{ref['fs']} Hz · {'mono' if ref['mono'] else 'stereo'}"),
+           dict(label=tr("rm_r_corr"), before=f"{src['corr']:+.2f}", after=f"{ref['corr']:+.2f}")]
+    var = lambda a: f"{np.mean(list(a['variability'].values())):.1f} dB" if a.get("variability") else "—"  # noqa: E731
+    res.append(dict(label=tr("rm_r_var"), before=var(src), after=var(ref)))
+    r.update(diagnostics=dg, actions=acts, result=res, result_heads=(tr("rm_h_song"), tr("rm_h_ref")),
+             confidence=(level, tr("rm_conf", c=int(conf * 100))),
+             tech=[f"threshold {c['need']} dB, confidence {conf}",
+                   "zones " + ", ".join(f"{k} {v:+.1f} (persist {c['persist'][k]:.2f})" for k, v in c["zones"].items()),
+                   f"active {src['active']} s / ref {ref['active']} s, sections {len(src['segments'])} / {len(ref['segments'])}",
+                   "uncomparable: " + (", ".join(c["uncomparable"]) or "-")])
+    return finish(r, tr)
+
+
+def _num(v, spec):
+    from ..i18n import num
+    return num(v, spec)
+
+
+def ref_intro(ref, tr):
+    """A. The Reference Track in plain words (technical values are in the technical details)."""
+    import os
+    dur = ref.get("seconds", 0)
+    ext = os.path.splitext(ref.get("path", ""))[1].lstrip(".").upper() or "?"
+    ch = "mono" if ref.get("mono") else "stereo"
+    return [(tr("rm_i_file"), os.path.basename(ref.get("path", ""))),
+            (tr("rm_i_len"), f"{int(dur // 60)}:{int(dur % 60):02d}"),
+            (tr("rm_i_fmt"), f"{ext} · {_num(ref.get('fs', 0) / 1000, 'g')} kHz · {ch}"),
+            (tr("rm_i_loud"), tr("rm_i_loud_v", lufs=ref["lufs"], tp=ref["tp"])),
+            (tr("rm_i_dyn"), tr("rm_i_dyn_v", c=ref["crest"]))]
+
+
+def similarity_of(c):
+    """Qualitative similarity (not a quality score): from the count of notable/major tonal differences and the
+    mean loudness-matched tonal difference. Documented thresholds: 0 notable & mean < 1 dB -> very close;
+    <= 1 notable & mean < 2 dB -> close; otherwise clearly different."""
+    n, d = _sig_n(c), _dist(c)
+    return "very_close" if n == 0 and d < 1.0 else "close" if n <= 1 and d < 2.0 else "different"
+
+
+def reference_match(name, res, ref, tr, ref_name="", listen=None):
+    """One SMART REFERENCE REPORT: A reference, B analysis, C actions, D result, E recommendation.
+    No 0-100 score: similarity is described qualitatively with the real differences."""
+    r = dict(title="SMART REFERENCE REPORT", context=tr("rm4_ctx", ref=ref_name), subject=name, status="done",
+             modifies=True, includable=bool(res.get("recipe")), intro=ref_intro(ref, tr),
+             intro_title=tr("rm_h_ref_info"), score_title="rm_sim_title", heads=dict(found="rm_h_analysis", done="rm_h_actions"))
+    if res.get("error"):
+        r.update(status="error", diagnostics=[], result=[], includable=False,
+                 actions=[dict(text=tr("rm_failed", e=str(res["error"])[:120]), kind="failed")],
+                 recommendation=dict(level="problem", text=tr("rm_rec_failed")))
+        return finish(r, tr, scored=False)
+    c0, c1, p = res["cmp_before"], res["cmp_after"], res["plan"]
+    done = bool(res["recipe"])
+    # B. analysis (what the song sounds like next to the reference, loudness matched)
+    dg = []
+    for d0 in c0["diffs"]:
+        d1 = next(d for d in c1["diffs"] if d["key"] == d0["key"])
+        if d0["sig"] == "none" and d1["sig"] == "none" and d0["group"] != "tone":
+            continue                                     # plain report: only what matters (all in tech details)
+        k = d0["key"]
+        lab = tr("rm_z_" + k) if d0["group"] == "tone" else tr("rm_d_" + k)
+        txt = tr("rm_more" if d0["value"] > 0 else "rm_less") if d0["group"] == "tone" and abs(d0["value"]) >= 1 else ""
+        if done and d1["value"] != d0["value"] and d0["group"] == "tone":
+            txt += (" · " if txt else "") + tr("rm_after_diff", a=abs(d0["value"]), b=abs(d1["value"]))
+        dg.append(dict(label=lab, state=_SIG_STATE[d1["sig"]], note=txt + (" · " if txt else "") + tr("rm_sig_" + d1["sig"])))
+    lo = c0["loudness"]["offset"]
+    dg.append(dict(label=tr("rm_d_loud"), state="good", note=tr("rm_loud_plain", d=abs(lo),
+                                                                    w=tr("rm_louder" if lo > 0 else "rm_quieter"))))
+    # C. actions
+    acts = []
+    gone = {ch[0] for lg in res["log"] for ch in lg["changes"] if ch[2] == 0.0}
+    for kind, key, val, why in p["notes"]:
+        if kind == "eq":
+            final = next((g for _t, f0, g, _q in res["recipe"].get("eq", []) if f0 == RM_F0(key)), None)
+            if final is None:
+                acts.append(dict(text=tr("rm4_eq_dropped", zone=tr("rm_z_" + key), g=val), kind="failed"))
+            else:
+                acts.append(dict(text=tr("rm4_eq", zone=tr("rm_z_" + key), g=final, d=why) +
+                                 (" " + tr("rm4_halved", g=val) if final != val else ""), kind="fixed"))
+        elif kind == "glue":
+            ok_ = "glue" not in gone and res["recipe"].get("glue")
+            acts.append(dict(text=(tr("rm4_glue", r=res["recipe"]["glue"][1], d=why) + (" " + tr("rm4_halved_r", r=val) if res["recipe"]["glue"][1] != val else "")) if ok_ else tr("rm4_glue_dropped"),
+                             kind="fixed" if ok_ else "failed"))
+        elif kind == "width":
+            ok_ = res["recipe"].get("width")
+            acts.append(dict(text=tr("rm4_width", g=val) if ok_ else tr("rm4_width_dropped"),
+                             kind="fixed" if ok_ else "failed"))
+        elif kind == "info":
+            continue                                    # loudness: shown in the analysis
+        else:
+            label = tr("rm_z_" + key) if key in c0["zones"] else tr("rm_k_" + key) if key != "all" else ""
+            acts.append(dict(text=tr("rm_k_" + why, what=label, d=val), kind="kept"))
+    if any(ch[0] == "revert" for lg in res["log"] for ch in lg["changes"]):
+        acts.append(dict(text=tr("rm4_reverted"), kind="failed"))
+    for u in c0["uncomparable"]:
+        acts.append(dict(text=tr("rm_u_" + u), kind="info"))
+    problems = _sig_n(c0) > 0
+    if not done:
+        acts.insert(0, dict(text=tr("rm4_none_needed" if not problems else "rm4_none_safe"), kind="kept", all=True))
+    # D. result
+    b, a = res["before"], res["after"]
+    s0, s1 = similarity_of(c0), similarity_of(c1)
+    better = done and (_dist(c1) < _dist(c0) - 0.05 or _sig_n(c1) < _sig_n(c0))
+    q_bad = done and (b["crest"] - a["crest"] > 2.0 or a["corr"] < b["corr"] - 0.1 or a["tp"] > b["tp"] + 1.0)
+    res_rows = [dict(label=tr("rm_r_sim"), before=tr("rm_s_" + s0), after=tr("rm_s_" + s1)),
+                dict(label=tr("rm4_r_sig"), before=str(_sig_n(c0)), after=str(_sig_n(c1))),
+                dict(label=tr("rm4_r_dist"), before=f"{_dist(c0):.1f} dB", after=f"{_dist(c1):.1f} dB"),
+                dict(label=tr("rm_r_dyn"), before=f"{b['crest']:.1f} dB", after=f"{a['crest']:.1f} dB"),
+                dict(label=tr("rm_r_mono"), before=f"{b['corr']:+.2f}", after=f"{a['corr']:+.2f}")]
+    if done:
+        acts.append(dict(text=tr("rm_better" if better else "rm_not_better"), kind="info"))
+        acts.append(dict(text=tr("rm_q_bad" if q_bad else "rm_q_ok"), kind="failed" if q_bad else "info"))
+    # E. recommendation
+    if done and not q_bad:
+        level, key = ("ok", "rm_rec_ready") if _sig_n(c1) == 0 else ("attention", "rm_rec_partial")
+    elif not done and not problems:
+        level, key = "ok", "rm_rec_none"
+    else:
+        level, key = "attention", "rm_rec_failed"
+    conf = p["conf"]
+    clev = "high" if conf >= 0.75 else "medium" if conf >= 0.5 else "low"
+    tech = [f"loudness-matched comparison; mastering chain: {res['master']}, character: {res['character'] or '-'}, "
+            f"threshold {p['need']} dB, confidence {conf}",
+            f"song: {b['lufs']:.1f} LUFS, TP {b['tp']:+.1f} dBTP, LRA {b['lra']:.1f} LU, PLR {b['crest']:.1f} dB, "
+            f"corr {b['corr']:+.2f} | reference: {ref['lufs']:.1f} LUFS, TP {ref['tp']:+.1f}, LRA {ref['lra']:.1f}, "
+            f"PLR {ref['crest']:.1f}, corr {ref['corr']:+.2f}",
+            "tone zones before " + ", ".join(f"{k} {v:+.1f}" for k, v in c0["zones"].items()),
+            "tone zones after  " + ", ".join(f"{k} {v:+.1f}" for k, v in c1["zones"].items()),
+            f"recipe: {res['recipe'] or '-'}"] + \
+           [f"round {lg['iter']}: mean diff {lg['distance']} dB, notable {lg['sig']}, changes {lg['changes'] or '-'}"
+            for lg in res["log"]] + [tr("rm_sim_how"), tr("rm4_limits")] + \
+           ([tr("rm_cached")] if res.get("cached") else [])
+    r.update(diagnostics=dg, actions=acts, result=res_rows, status="done" if done else "nothing",
+             verdict=tr("rm_v_" + s1), confidence=(clev, tr("rm_conf", c=int(conf * 100))), tech=tech,
+             recommendation=dict(level=level, text=tr(key)), listen=listen if done else None)
+    return finish(r, tr, scored=False)
+
+
+def RM_F0(zone):
+    from .album_smart import ZONES
+    return next(f[1] for k, _l, _h, f in ZONES if k == zone)
+
+
+def _sig_n(c):
+    return sum(1 for d in c["diffs"] if d["group"] == "tone" and d["sig"] in ("notable", "major"))
+
+
+def _dist(c):
+    return float(np.mean([abs(v) for v in c["zones"].values()]))

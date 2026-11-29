@@ -107,7 +107,10 @@ class MainWindow(Adw.ApplicationWindow):
             elif self.album.ab.pipe:
                 self.album.ab.seek(0, now=True)
             return True
-        ctrl_z = keyval in (Gdk.KEY_z, Gdk.KEY_Z) and state & Gdk.ModifierType.CONTROL_MASK
+        ctrl = state & Gdk.ModifierType.CONTROL_MASK
+        redo = bool(ctrl and (keyval in (Gdk.KEY_y, Gdk.KEY_Y)
+                              or (keyval in (Gdk.KEY_z, Gdk.KEY_Z) and state & Gdk.ModifierType.SHIFT_MASK)))
+        ctrl_z = bool(ctrl and keyval in (Gdk.KEY_z, Gdk.KEY_Z)) or redo
         if not ctrl_z and (keyval != Gdk.KEY_space or state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK)):
             return False
         focus = self.get_focus()
@@ -118,7 +121,7 @@ class MainWindow(Adw.ApplicationWindow):
             w = w.get_parent()
         if ctrl_z:                                    # Ctrl+Z w całej zakładce Wokal, nie tylko na osi czasu
             if self.views.get_visible_child_name() == "vocal":
-                self.vocal.tl_action("undo")
+                self.vocal.tl_action("redo" if redo else "undo")
                 return True
             return False
         if self.views.get_visible_child_name() == "album":
@@ -293,7 +296,7 @@ class MainWindow(Adw.ApplicationWindow):
     def _build_actions(self):
         v = self.vocal
         for name, cb in (("save-as", lambda: self.save_project(None)),
-                         ("undo", lambda: v.tl_action("undo")), ("cut", lambda: v.tl_action("cut")),
+                         ("undo", lambda: v.tl_action("undo")), ("redo", lambda: v.tl_action("redo")), ("cut", lambda: v.tl_action("cut")),
                          ("copy", lambda: v.tl_action("copy")), ("paste", lambda: v.tl_action("paste")),
                          ("silence", lambda: v.tl_action("silence")),
                          ("fx-intro", v.scratch_intro_dialog), ("fx-dj", v.dj_booth),
@@ -422,6 +425,7 @@ class MainWindow(Adw.ApplicationWindow):
         e = Gio.Menu()
         e1 = Gio.Menu()
         item(e1, tr("tl_undo"), "win.undo", "edit-undo-symbolic")
+        item(e1, tr("tl_redo"), "win.redo", "edit-redo-symbolic")
         e.append_section(None, e1)
         e2 = Gio.Menu()
         for k, act, icon in (("tl_cut", "cut", "edit-cut-symbolic"), ("tl_copy", "copy", "edit-copy-symbolic"),
@@ -604,6 +608,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.album.clear()
         self.album.set_reference(None)
         self.vocal._undo.clear()
+        self.vocal._redo.clear()
         self.project_path = None
         self.set_title(APP_NAME)
         self.mark_saved()

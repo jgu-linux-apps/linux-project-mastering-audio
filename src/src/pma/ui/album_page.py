@@ -3,6 +3,7 @@ wykres płyty i odsłuch A/B z wyrównaną głośnością."""
 import os
 import threading
 import traceback
+import numpy as np
 
 import gi
 
@@ -16,6 +17,8 @@ from ..engine import analysis as AN  # noqa: E402
 from ..engine import jobs  # noqa: E402
 from ..engine import master as M  # noqa: E402
 from ..engine import normalize as N  # noqa: E402
+from ..engine import refmatch as RM  # noqa: E402
+from ..engine import report as RP  # noqa: E402
 from ..i18n import count, num, tr  # noqa: E402
 from . import common as C  # noqa: E402
 from .ab_meter import ABMeter  # noqa: E402
@@ -360,7 +363,7 @@ class AlbumPage(Gtk.Box):
             h = Gtk.Label(label=tr(key), xalign=1)
             h.add_css_class("caption-heading")
             grid.attach(h, c, 0, 1, 1)
-        for r, key in enumerate(("lufs", "lra", "tp", "low", "mid", "high"), 1):
+        for r, key in enumerate(("lufs", "lra", "tp", "low", "mid", "high", "crest", "width", "corr"), 1):
             lab = Gtk.Label(label=tr("ref_" + key), xalign=0)
             lab.add_css_class("caption")
             lab.add_css_class("dim-label")
@@ -389,6 +392,13 @@ class AlbumPage(Gtk.Box):
         self.ref_use_master = Gtk.Button(label=tr("ref_use_master"))
         self.ref_use_master.add_css_class("suggested-action")
         self.ref_use_master.connect("clicked", lambda *_: self._ref_apply_master())
+        self.ref_cmp_btn = Gtk.Button(label=tr("rm_compare"), tooltip_text=tr("rm_compare_tip"))
+        self.ref_cmp_btn.connect("clicked", lambda *_: self.ref_compare())
+        btns.append(self.ref_cmp_btn)
+        self.ref_match = Gtk.Button(label=tr("rm_analyze"), tooltip_text=tr("rm_analyze_tip"))
+        self.ref_match.add_css_class("suggested-action")
+        self.ref_match.connect("clicked", lambda *_: self.ref_match_analyze())
+        btns.append(self.ref_match)
         btns.append(self.ref_use_level)
         btns.append(self.ref_use_master)
         box.append(btns)
@@ -512,6 +522,11 @@ class AlbumPage(Gtk.Box):
             self.ref_vals[key + "ref"].set_label(sign(rr[key]) + " dB")
             self.ref_vals[key + "album"].set_label(sign(ra[key]) + " dB")
             self.ref_vals[key + "diff"].set_label(sign(cmp_["tone"][key]))
+        pr = r.get("profile")                                 # 0.27 profile (older projects: re-analyzed)
+        if pr:
+            self.ref_vals["crestref"].set_label(num(pr["crest"]) + " dB")
+            self.ref_vals["widthref"].set_label("mono" if pr["mono"] else f"{100 * pr['width']['mid']:.0f} %")
+            self.ref_vals["corrref"].set_label(num(pr["corr"], "+.2f"))
         self.ref_spec.set_curves([dict(values=AN.tilt(r["spectrum"]).tolist(), role="ref", label=tr("ref_col_ref"),
                                        heard=True, dash=True),
                                   dict(values=AN.tilt(cmp_["spectrum"]).tolist(), role="album",
@@ -542,6 +557,191 @@ class AlbumPage(Gtk.Box):
         self.target_row.set_selected(N.TARGET_ORDER.index("manual"))
         self.manual_row.set_value(max(lo, min(hi, round(self.reference["lufs"] * 2) / 2)))
         self.win.toast(tr("ref_level_set", lufs=self.manual_row.get_value()))
+
+    # ---------------------------------------------------------------- Smart Reference Matching 0.27
+    def ref_match_analyze(self):
+        """Every song: plan -> render in memory -> re-check vs the Reference Track (pool). Then SMART REPORT;
+        Apply renders the accepted recipe into the cache (Doctor mechanism) – the original is never touched."""
+        r = self.reference
+        tracks = [t for t in self.tracks if t.info and not t.info.error]
+        if not r or not r.get("profile") or not tracks or self.busy:
+            self.win.toast(tr("rm_need"))
+            return
+        if self.ref_path and any(os.path.abspath(t.path) == os.path.abspath(self.ref_path) for t in tracks):
+            self.win.toast(tr("rm_ref_in_album"))
+        self.ab.stop()
+        self._rm_tok = getattr(self, "_rm_tok", 0) + 1
+        tok, self._rm = self._rm_tok, {}
+        master = self._master()
+        character = master if master in RM.LOCKS else None
+        self.ref_match.set_sensitive(False)
+        self.progress.set_visible(True)
+        self.progress.set_fraction(0)
+        self.status.set_text(tr("rm_matching", done=0, total=len(tracks)))
+        # memory-aware queue: a match renders the whole song in memory (~4.5 MB per second of audio), so only as
+        # many songs run at once as the free RAM allows (always at least one); the next starts when one finishes
+        longest = max((t.info.duration for t in tracks), default=60.0)
+        slots = max(1, min(jobs.workers(), int(jobs._avail_mb() * 0.7 // max(300.0, RM.MB_PER_SECOND * longest))))
+        self._rm_queue = list(tracks)
+        L.log(f"smart dopasowanie: {len(tracks)} utworów, naraz {slots} (pamięć)", tag="ref")
+
+        def submit_next():
+            if tok != self._rm_tok or not self._rm_queue:
+                return
+            t = self._rm_queue.pop(0)
+            base = t.recipe if t.fixed else None
+            fut = self.ex.submit(RM.match_path, t.path, r["profile"], master, character, base)
+            fut.add_done_callback(lambda f, t=t: GLib.idle_add(lambda: (self._rm_done(tok, t, f, len(tracks)),
+                                                                        submit_next(), False)[2]))
+        for _ in range(slots):
+            submit_next()
+
+    def ref_compare(self):
+        """Analysis only (stage-3 comparison) of the current material against the Reference Track."""
+        r = self.reference
+        tracks = [t for t in self.tracks if t.info and not t.info.error]
+        if not r or not r.get("profile") or not tracks or self.busy:
+            self.win.toast(tr("rm_need"))
+            return
+        self._rm_tok = getattr(self, "_rm_tok", 0) + 1
+        tok, res = self._rm_tok, {}
+        self.progress.set_visible(True)
+        self.progress.set_fraction(0)
+
+        def done(t, fut):
+            if tok != self._rm_tok:
+                return False
+            try:
+                res[t] = fut.result()
+            except Exception as e:  # noqa: BLE001
+                res[t] = e
+            self.progress.set_fraction(len(res) / len(tracks))
+            self.status.set_text(tr("rm_progress", done=len(res), total=len(tracks)))
+            if len(res) < len(tracks):
+                return False
+            self.progress.set_visible(False)
+            self._update()
+            ref, rn = r["profile"], os.path.basename(self.ref_path)
+            reps = []
+            for t in [t for t in self.tracks if t in res]:
+                a = res[t]
+                if isinstance(a, Exception):
+                    reps.append(RP.reference_analysis(os.path.basename(t.path), None, ref, None, tr, rn, error=a))
+                else:
+                    reps.append(RP.reference_analysis(os.path.basename(t.path), a, ref, RM.compare(a, ref), tr, rn))
+            from .smart_report import SmartReport
+            SmartReport(self.win, reps, title=tr("rm_title")).present()
+            return False
+        for t in tracks:
+            fut = self.ex.submit(RM.profile, t.info.path)
+            fut.add_done_callback(lambda f, t=t: GLib.idle_add(done, t, f))
+
+    def _rm_done(self, tok, t, fut, total):
+        if tok != self._rm_tok:
+            return False
+        if t is not None:
+            try:
+                self._rm[t] = fut.result()
+            except Exception as e:  # noqa: BLE001
+                self._rm[t] = dict(error=e)
+                L.log(f"refmatch: {e}", "error", tag="ref")
+        done = len(self._rm)
+        self.progress.set_fraction(done / total)
+        self.status.set_text(tr("rm_matching", done=done, total=total))
+        if done < total:
+            return False
+        self.progress.set_visible(False)
+        self.ref_match.set_sensitive(True)
+        self._update()
+        ref, rn = self.reference["profile"], os.path.basename(self.ref_path)
+        order = [t for t in self.tracks if t in self._rm]
+        need = [t for t in order if self._rm[t].get("recipe") and "copy" not in self._rm[t]]
+        if need:                                  # render the matched copies first – Before/After can be heard
+            from ..engine import doctor as D
+            left = [len(need)]
+
+            def rendered(t, f):
+                try:
+                    self._rm[t]["copy"] = f.result()[0]
+                except Exception as e:  # noqa: BLE001
+                    self._rm[t]["copy"] = None
+                    L.log(f"refmatch render: {e}", "error", tag="ref")
+                left[0] -= 1
+                if not left[0] and tok == self._rm_tok:
+                    self._rm_done(tok, None, None, total)
+                return False
+            self.progress.set_visible(True)
+            self.progress.pulse()
+            for t in need:
+                fut = self.ex.submit(D.fix_path, t.path, self._rm[t]["merged"], [])
+                fut.add_done_callback(lambda f, t=t: GLib.idle_add(rendered, t, f))
+            return False
+
+        def listen(t):
+            m = self._rm[t]
+            if not m.get("copy"):
+                return None
+            return dict(a=t.fixed or t.path, b=m["copy"], a_lufs=m["before"]["lufs"], b_lufs=m["after"]["lufs"],
+                        a_label=tr("rm_before"), b_label=tr("rm_after"))
+        reps = [RP.reference_match(os.path.basename(t.path), self._rm[t], ref, tr, rn, listen(t)) for t in order]
+        profs = [self._rm[t]["before"] for t in order if "before" in self._rm[t]]
+        if profs:
+            cm, wm = float(np.mean([a["crest"] for a in profs])), float(np.mean([a["width"]["mid"] for a in profs]))
+            co = float(np.mean([a["corr"] for a in profs]))
+            self.ref_vals["crestalbum"].set_label(num(cm) + " dB")
+            self.ref_vals["widthalbum"].set_label(f"{100 * wm:.0f} %")
+            self.ref_vals["corralbum"].set_label(num(co, "+.2f"))
+            self.ref_vals["crestdiff"].set_label(num(cm - ref["crest"], "+.1f"))
+            self.ref_vals["widthdiff"].set_label(f"×{wm / (ref['width']['mid'] + 1e-6):.2f}" if not ref["mono"] else "—")
+            self.ref_vals["corrdiff"].set_label(num(co - ref["corr"], "+.2f"))
+        if not reps:
+            return False
+        from .smart_report import SmartReport
+        any_fix = any(self._rm[t].get("recipe") for t in order)
+        d = SmartReport(self.win, reps, title=tr("rm_title"),
+                        on_accept=(lambda _i: self._rm_apply(order, d.include)) if any_fix else None,
+                        on_reject=(lambda _i: None) if any_fix else None,
+                        accept_label=tr("rm_apply"), reject_label=tr("rm_keep"))
+        d.present()
+        return False
+
+    def _rm_apply(self, order, include):
+        """Render the accepted recipes into the cache (doctor.fix_path) and use those copies; Undo restores."""
+        from ..engine import doctor as D
+        todo = [(t, self._rm[t]) for t, inc in zip(order, include)
+                if inc and t in self.tracks and self._rm[t].get("recipe")]
+        if not todo:
+            return
+        prev = [(t, t.fixed, t.recipe) for t, _r in todo]
+        left = [len(todo)]
+
+        def done(t, res, fut):
+            try:
+                out = fut.result()[0]
+                if t in self.tracks:
+                    t.fixed, t.recipe = out, res["merged"]
+                    self._doctor_reanalyze(t)
+            except Exception as e:  # noqa: BLE001
+                L.log(f"refmatch apply: {e}", "error", tag="ref")
+            left[0] -= 1
+            if not left[0]:
+                self._rm_toast(len(todo), prev)
+            return False
+        for t, res in todo:
+            fut = self.ex.submit(D.fix_path, t.path, res["merged"], [])     # cached render -> instant
+            fut.add_done_callback(lambda f, t=t, res=res: GLib.idle_add(done, t, res, f))
+
+    def _rm_toast(self, n, prev):
+        toast = Adw.Toast(title=tr("rm_applied", n=n), timeout=8, button_label=tr("rm_undo"))
+        toast.connect("button-clicked", lambda *_: self._rm_undo(prev))
+        self.win.toasts.add_toast(toast)
+
+    def _rm_undo(self, prev):
+        for t, fixed, recipe in prev:
+            if t in self.tracks:
+                t.fixed, t.recipe = fixed, recipe
+                self._doctor_reanalyze(t)
+        self.win.toast(tr("rm_undone"))
 
     def _ref_apply_master(self):
         cmp_ = getattr(self, "_ref_cmp", None)
@@ -675,6 +875,24 @@ class AlbumPage(Gtk.Box):
                 self._sa_pending.add(i.path)
                 fut = self.ex.submit(AS.analyze_track, i.path)
                 fut.add_done_callback(lambda f, pth=i.path: GLib.idle_add(self._smart_done, pth, f))
+                self._sa_total = getattr(self, "_sa_total", 0) + 1
+        self._smart_progress()
+
+    def _smart_progress(self):
+        """Smart Album analysis runs in the background – show it in the bottom bar (SMART REPORT standard)."""
+        if self.busy:
+            return
+        total = getattr(self, "_sa_total", 0)
+        if not self._sa_pending:
+            if total:
+                self._sa_total = 0
+                self.progress.set_visible(False)
+                self._update()
+            return
+        done = total - len(self._sa_pending)
+        self.progress.set_visible(True)
+        self.progress.set_fraction(done / total if total else 0)
+        self.status.set_text(tr("sa_progress", done=done, total=total))
 
     def _smart_done(self, pth, fut):
         self._sa_pending.discard(pth)
@@ -683,6 +901,7 @@ class AlbumPage(Gtk.Box):
         except Exception as e:  # noqa: BLE001
             L.log(f"smart album: {e}", "error", tag="album")
         self._refresh_rows()
+        self._smart_progress()
         return False
 
     def _smart_base(self):
@@ -696,7 +915,8 @@ class AlbumPage(Gtk.Box):
             if not infos or any(i.path not in self._sa for i in infos):
                 return None
             analyses = [self._sa[i.path] for i in infos]
-        plan, target = AS.plan_album(analyses, self.reference, self._smart_base())
+        done = {t.info.path for t in self.tracks if t.info and t.fixed and (t.recipe or {}).get("refmatch")}
+        plan, target = AS.plan_album(analyses, self.reference, self._smart_base(), done)
         return plan, target, analyses
 
     @staticmethod
@@ -804,6 +1024,8 @@ class AlbumPage(Gtk.Box):
                 tot = sum(i.duration for i in infos)
                 self.status.set_text(tr("count_dur", count=count(len(infos), "song"), dur=C.fmt_dur(tot))
                                      if infos else "")
+                if self._sa_pending:                  # Smart analysis still running -> keep its progress text
+                    self._smart_progress()
         self._pv_refresh()
         self.pv_btn.set_sensitive(self.pv_btn.get_sensitive() and not analyzing)
 
