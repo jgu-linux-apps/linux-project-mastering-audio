@@ -145,8 +145,76 @@ def _probe(path):
         return {}
 
 
-def check_file(path, fmt, wav_quality, src_fs, src_dur, expect_lufs, ceil, tags, cover, kind):
-    """Process-pool job: one generated file -> (findings, measured dict). Never raises."""
+# what each export setting promises (0.29 stage 7: checked against the real file, not only the settings)
+WAV_BITS = {"cd": ("PCM_16",), "hires": ("PCM_24",), "32": ("PCM_32", "FLOAT"), "float": ("FLOAT", "PCM_32")}
+CONTAINER = {"wav": ("WAV", "WAVEX", "RF64"), "flac": ("FLAC",)}
+CODEC = {"mp3": "mp3", "mp4": "aac", "flac": "flac"}
+GAP_S, GAP_DB = 2.0, -70.0       # an unexpected hole: >= 2 s below -70 dBFS inside the song (not at the edges)
+CLIP_MIN = 4                     # flat full-scale runs (smart.flat_runs) – smooth tops are not clipping
+
+
+def _gaps(x, fs, src_gaps=None):
+    """Silent holes inside the file (seconds where they start). Edges are not holes."""
+    hop = int(fs * 0.05)
+    m = np.abs(x).max(axis=1) if x.ndim > 1 else np.abs(x)
+    n = len(m) // hop
+    if n < 3:
+        return []
+    fr = m[:n * hop].reshape(n, hop).max(axis=1)
+    loud = np.flatnonzero(fr > 10 ** (GAP_DB / 20))
+    if not len(loud):
+        return []
+    quiet = fr <= 10 ** (GAP_DB / 20)
+    out, i, need = [], int(loud[0]), int(GAP_S / 0.05)
+    while i <= loud[-1]:
+        if quiet[i]:
+            j = i
+            while j <= loud[-1] and quiet[j]:
+                j += 1
+            if j - i >= need:
+                out.append(round(i * 0.05, 1))
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def _clips(x):
+    from .smart import flat_runs
+    y = x if x.ndim > 1 else x[:, None]
+    n = 0
+    for c in range(y.shape[1]):
+        col = y[:, c]
+        n += len(flat_runs(col, 0.999, min_len=CLIP_MIN)) if float(np.max(np.abs(col))) >= 0.999 else 0
+    return n
+
+
+def _wav_short(path):
+    """RIFF/WAVE: bytes the header promises in the data chunk minus what is really in the file (> 0 = cut short)."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(1 << 16)
+        if head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+            return 0
+        i = 12
+        while i + 8 <= len(head):
+            cid, size = head[i:i + 4], int.from_bytes(head[i + 4:i + 8], "little")
+            if cid == b"data":
+                if size == 0xFFFFFFFF:            # RF64 / streaming header: size unknown
+                    return 0
+                return max(0, size - (os.path.getsize(path) - (i + 8)))
+            i += 8 + size + (size & 1)
+    except OSError:
+        pass
+    return 0
+
+
+def check_file(path, fmt, wav_quality, src_fs, src_dur, expect_lufs, ceil, tags, cover, kind, src_gaps=None):
+    """Process-pool job: one generated file -> (findings, measured dict). Never raises.
+    Checks the REAL file against the chosen settings: container/codec, sample rate, bit depth, channels, length
+    (a file cut short: WAV by its RIFF data-chunk size, FLAC by its header frame count; MP3/AAC only by the
+    decoded length vs the source), decodability, LUFS / True Peak / LRA, flat clipping, silent holes,
+    tags and cover. sev 'warn' = does not meet the settings (critical keys in report.CRITICAL), 'info' = note."""
     name = os.path.basename(path)
     out = []
     if not os.path.exists(path) or os.path.getsize(path) < 1024:
@@ -155,33 +223,61 @@ def check_file(path, fmt, wav_quality, src_fs, src_dur, expect_lufs, ceil, tags,
         x, fs = load(path)
     except Exception:  # noqa: BLE001
         return [_f("post_undecodable", "warn", name)], {}
+    if x is None or len(x) == 0:
+        return [_f("post_undecodable", "warn", name)], {}
     p = _probe(path)
     a = next((s for s in p.get("streams", []) if s.get("codec_type") == "audio"), {})
     dur = len(x) / fs
-    m = dict(lufs=float(dsp.integrated_lufs(x, fs)), tp=float(dsp.true_peak_db(x)), dur=dur)
-    # format of the profile
-    if fmt == "wav":
-        want_rate = 44100 if wav_quality == "cd" else src_fs
-        want_bits = "PCM_16" if wav_quality == "cd" else "PCM_24"
-        try:
-            sub = sf.info(path).subtype
-        except Exception:  # noqa: BLE001
-            sub = "?"
-        if fs != want_rate or sub != want_bits:
-            out.append(_f("post_format", "warn", name, got=f"{fs} Hz {sub}", want=f"{want_rate} Hz {want_bits}"))
+    m = dict(lufs=float(dsp.integrated_lufs(x, fs)), tp=float(dsp.true_peak_db(x)), dur=dur, fs=fs)
+    try:
+        m["lra"] = float(dsp.loudness_range(x, fs))
+    except Exception:  # noqa: BLE001
+        pass
+    info = None
+    try:
+        info = sf.info(path)
+    except Exception:  # noqa: BLE001
+        pass
+    ext = os.path.splitext(path)[1].lower().lstrip(".")
+    # container / codec of the chosen format
+    if fmt in CONTAINER:
+        if info is None or info.format not in CONTAINER[fmt]:
+            out.append(_f("post_format", "warn", name, got=(info.format if info else a.get("codec_name") or "?"),
+                          want=fmt.upper()))
     else:
         codec = a.get("codec_name", "")
-        if (fmt == "mp3" and codec != "mp3") or (fmt == "mp4" and codec != "aac"):
-            out.append(_f("post_format", "warn", name, got=codec or "?", want="mp3" if fmt == "mp3" else "aac"))
+        if codec != CODEC.get(fmt, codec):
+            out.append(_f("post_format", "warn", name, got=codec or "?", want=CODEC.get(fmt, fmt)))
         br = int(a.get("bit_rate", 0) or p.get("format", {}).get("bit_rate", 0) or 0)
         want_br = 320000 if fmt == "mp3" else 256000
         if br and br < want_br * 0.85:
             out.append(_f("post_bitrate", "warn", name, got=br // 1000, want=want_br // 1000))
-    chans = int(a.get("channels", 0) or (sf.info(path).channels if fmt == "wav" else 2))
+    if ext and fmt and ext != {"mp4": "m4a"}.get(fmt, fmt) and not (fmt == "mp4" and ext == "mp4"):
+        out.append(_f("post_ext", "info", name, got=ext, want=fmt))
+    # sample rate + bit depth promised by the WAV quality setting (lossless only)
+    if fmt == "wav":
+        want_rate = 44100 if wav_quality == "cd" else src_fs
+        if want_rate and fs != want_rate:
+            out.append(_f("post_rate", "warn", name, got=fs, want=want_rate))
+        want_bits = WAV_BITS.get(wav_quality, WAV_BITS["hires"])
+        sub = info.subtype if info else "?"
+        if sub not in want_bits:
+            out.append(_f("post_bits", "warn", name, got=sub, want=want_bits[0]))
+        m["bits"] = sub
+    elif fmt == "flac" and info is not None:
+        m["bits"] = info.subtype
+    short = _wav_short(path) if fmt == "wav" else 0
+    if short and info is not None:
+        per = max(1, info.channels * {"PCM_16": 2, "PCM_24": 3}.get(info.subtype, 4))
+        out.append(_f("post_truncated", "warn", name, got=len(x) / fs, want=len(x) / fs + short / per / fs))
+    elif fmt in CONTAINER and info is not None and info.frames and info.frames - len(x) > fs * 0.05:
+        out.append(_f("post_truncated", "warn", name, got=len(x) / fs, want=info.frames / fs))
+    chans = int(a.get("channels", 0) or (info.channels if info else 2))
+    m["ch"] = chans
     if chans != 2 and kind != "mono":
         out.append(_f("post_channels", "info", name, ch=chans))
     # completeness (lossy codecs add up to ~50 ms of padding)
-    tol = 0.08 if fmt == "wav" else 0.15
+    tol = 0.08 if fmt in ("wav", "flac") else 0.15
     if src_dur and abs(dur - src_dur) > tol:
         out.append(_f("post_length", "warn", name, got=dur, want=src_dur))
     # real levels
@@ -189,6 +285,13 @@ def check_file(path, fmt, wav_quality, src_fs, src_dur, expect_lufs, ceil, tags,
         out.append(_f("post_tp", "warn", name, tp=m["tp"], ceil=ceil))
     if expect_lufs is not None and abs(m["lufs"] - expect_lufs) > 1.0:
         out.append(_f("post_lufs", "warn", name, got=m["lufs"], want=expect_lufs))
+    nc = _clips(x)
+    m["clips"] = nc
+    if nc:
+        out.append(_f("post_clip", "warn", name, n=nc))
+    holes = [g for g in _gaps(x, fs) if not src_gaps or all(abs(g - s0) > 1.0 for s0 in src_gaps)]
+    if holes:
+        out.append(_f("post_gap", "info", name, at=", ".join(f"{g:.0f} s" for g in holes[:4])))
     # metadata + cover
     have = {k.lower(): v for k, v in (p.get("format", {}).get("tags") or {}).items()}
     for k, v in (a.get("tags") or {}).items():
@@ -198,6 +301,7 @@ def check_file(path, fmt, wav_quality, src_fs, src_dur, expect_lufs, ceil, tags,
         out.append(_f("post_tags", "warn", name, tags=", ".join(missing)))
     if cover and fmt in ("mp3", "mp4") and not any(s.get("codec_type") == "video" for s in p.get("streams", [])):
         out.append(_f("post_cover", "warn", name))
+    del x
     return out, m
 
 

@@ -102,6 +102,11 @@ PRESETS["sample"] = VocalPreset("sample", hp=0, eq=[], deess=60.0, comp_thr=0.0,
                                 release_ms=100, saturation=0.0, reverb={}, delay={}, fx_default=0)
 PRESET_ORDER = ["studio", "radio", "warm", "space", "rap", "pop", "acoustic", "rnb", "podcast", "lofi", "autotune",
                 "sample", "manual"]
+# 0.29: "raw" = no preset yet – a new file plays as recorded, NO preset DSP is computed until a preset is chosen.
+# Only for a track's own list (tiles, menus and saved projects keep PRESET_ORDER).
+PRESETS["raw"] = VocalPreset("raw", hp=0, eq=[], deess=60.0, comp_thr=0.0, comp_ratio=1.0, attack_ms=10,
+                             release_ms=100, saturation=0.0, reverb={}, delay={}, fx_default=0)
+TRACK_ORDER = ["raw"] + PRESET_ORDER
 
 # MANUAL: suwaki w kaflach (zakładka Wokal). Wartości startowe = „Studio”.
 MANUAL_DEFAULT = dict(lowcut=90.0, body=0.0, mud=-2.0, presence=2.0, air=2.5,
@@ -410,6 +415,11 @@ def render_track(path, preset_key, fs_target, manual=None, smart=True):
     L.log(f"{name}: start, opcja '{preset_key}', {fs_target} Hz", tag="vocal")
     os.makedirs(d, exist_ok=True)
     x, fs = load_vocal(path, fs_target)
+    if preset_key == "raw":                   # no preset: decode / sample rate only – no analysis, no chain, no effect
+        atomic_write(dry_p, x, fs, "FLOAT")
+        atomic_write(wet_p, np.zeros((len(x), 2), np.float32), fs, "FLOAT")
+        L.log(f"{name}: bez presetu – nagranie bez obróbki ({time.time() - t0:.1f} s)", "ok", tag="vocal")
+        return dry_p, wet_p, len(x) / fs
     L.log(f"{name}: wczytano {len(x) / fs:.1f} s, {dsp.integrated_lufs(x, fs):.1f} LUFS, "
           f"szczyt {dsp.true_peak_db(x):.1f} dBTP", tag="vocal")
     p = get_preset(preset_key, manual)
@@ -511,7 +521,7 @@ def shift_pair(dry, wet, offset_ms, name=""):
     return r
 
 
-def merge(tracks, out_path, fs, fmt="wav24"):
+def merge(tracks, out_path, fs, fmt="wav24", limit=True):
     """tracks: lista dict(dry, wet, volume_db, fx) – wet może być None (podkład). Sumuje dokładnie tak jak
     odsłuch na żywo, potem zabezpiecza szczyty (limiter true-peak -1 dBTP tylko gdy potrzeba). WAV 24 bit."""
     parts = []
@@ -534,7 +544,7 @@ def merge(tracks, out_path, fs, fmt="wav24"):
     tp_before = dsp.true_peak_db(mix)
     L.log(f"scalanie: {count(len(tracks), 'stem', 'pl')}, suma {n / fs:.1f} s, szczyt {tp_before:+.2f} dBTP", tag="merge")
     lim = 0.0
-    if tp_before > CEILING_DBTP:
+    if limit and tp_before > CEILING_DBTP:
         mix, lim = dsp.limiter(mix, fs, CEILING_DBTP - 0.05, lookahead_ms=1.5, release_ms=60)
         L.log(f"limiter true-peak: redukcja {lim:.2f} dB -> {CEILING_DBTP} dBTP", "warn", tag="merge")
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
@@ -552,6 +562,8 @@ def _write_mix(mix, fs, out_path, fmt):
     from . import export as E
     if fmt == "wav24":
         sf.write(out_path, mix, fs, subtype="PCM_24")
+    elif fmt == "float":                      # 0.29: mix handed to ALBUM – 32-bit float, nothing limited or clipped
+        sf.write(out_path, mix, fs, subtype="FLOAT")
     elif fmt == "wav16":
         y = safety_limit(to_rate(mix, fs, 44100), 44100, CEILING_DBTP)
         sf.write(out_path, E.tpdf_16(y), 44100, subtype="PCM_16")

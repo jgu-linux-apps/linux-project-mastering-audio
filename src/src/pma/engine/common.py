@@ -101,6 +101,9 @@ def atomic_json(path, obj):
 
 
 CACHE_ROOT = os.path.join(os.path.expanduser("~/.cache"), "linux-project-mastering-audio")
+# 0.29: working files a project still uses (e.g. the VOCALS mix handed to ALBUM) – never pruned like the cache
+DATA_ROOT = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
+                         "linux-project-mastering-audio")
 
 
 def touch(path):

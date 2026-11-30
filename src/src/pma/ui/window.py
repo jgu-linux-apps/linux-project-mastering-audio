@@ -123,6 +123,9 @@ class MainWindow(Adw.ApplicationWindow):
             if self.views.get_visible_child_name() == "vocal":
                 self.vocal.tl_action("redo" if redo else "undo")
                 return True
+            if self.views.get_visible_child_name() == "album":       # 0.29: SMART AUTO w ALBUM
+                self.album.history("redo" if redo else "undo")
+                return True
             return False
         if self.views.get_visible_child_name() == "album":
             if self.album.ab.pipe:
@@ -180,14 +183,79 @@ class MainWindow(Adw.ApplicationWindow):
     def assistant_snapshot(self):
         v, a = self.vocal, self.album
         vocals = [dict(name=os.path.basename(t.path), path=t.path, rendering=t.raw is None and not t.error,
-                       error=t.error, smart=t.preset not in ("manual", "sample"),
+                       error=t.error, smart=t.preset not in ("manual", "sample", "raw"), preset=t.preset,
+                       smart_off=bool(getattr(t, "smart_off", False)),
                        cleaned=any(op[0] == "clean" for op in t.ops)) for t in v.tracks]
         album = [dict(name=os.path.basename(t.path), path=t.path, analyzing=t.info is None,
                       error=bool(t.info and t.info.error), fixed=bool(getattr(t, "fixed", None)))
                  for t in a.tracks]
+        roles = self._asst_roles_now()
         return dict(vocals=vocals, album=album, album_busy=a.busy, master=a._master() if a.tracks else None,
                     export_key=self.album_export_key() if a.tracks else None, batch=self.last_batch,
-                    done=self.asst_done)
+                    done=self.asst_done, vocal_mode=v.auto_mode, album_mode=a.auto_mode,
+                    roles=roles if isinstance(roles, dict) and not roles.get("error") else None,
+                    roles_error=isinstance(roles, dict) and bool(roles.get("error")),
+                    vocal_auto_done=bool(getattr(v, "_auto_last", None) and v._auto_last.get("changed")),
+                    album_auto_done=bool(getattr(a, "_auto_undo", None)),
+                    album_stats=self._asst_album_stats() if a.tracks else None)
+
+    # ------------------------------------------------------------ Smart Assistant ★ context (0.29 stage 8)
+    def _asst_roles_key(self):
+        v = self.vocal
+        from ..engine.assistant import fingerprint
+        return tuple((t.path, fingerprint(t.path), round(t.volume_db, 1), bool(getattr(t, "vol_lock", False)))
+                     for t in v.tracks)
+
+    def _asst_roles_now(self):
+        """Roles of the vocal tracks from the existing balance analysis (read-only, no change). Cached per track set."""
+        c = getattr(self, "_asst_roles", None)
+        return c[1] if c and c[0] == self._asst_roles_key() else None
+
+    def assistant_prepare(self):
+        """Popover opened: measure the vocal roles in the background if the track set changed (never in the tick)."""
+        v = self.vocal
+        key = self._asst_roles_key()
+        if len(v.tracks) < 2 or getattr(self, "_asst_roles_job", None) == key or self._asst_roles_now() is not None:
+            return
+        if any(t.raw is None or t.error for t in v.tracks):
+            return
+        try:
+            specs = [sp for _t, sp in v._balance_specs()]
+        except Exception:  # noqa: BLE001
+            return
+        from ..engine.intel.auto import balance as BAL
+        self._asst_roles_job = key
+        fut = v.ex.submit(BAL.plan, specs)
+
+        def done(f):
+            try:
+                res = f.result()
+            except Exception as e:  # noqa: BLE001
+                res = dict(error=str(e)[:200])
+            if self._asst_roles_job == key:
+                self._asst_roles = (key, res)
+                self._asst_roles_job = None
+                GLib.idle_add(lambda: self.assistant.refresh(self.assistant.pop.get_visible()) and False)
+        fut.add_done_callback(done)
+
+    def _asst_album_stats(self):
+        a = self.album
+        infos = [t.info for t in a.tracks if t.info and not t.info.error]
+        st = dict(lufs=[i.lufs for i in infos if i.lufs > -69], lra=[i.lra for i in infos if i.lufs > -69])
+        sa = [a._sa[i.path] for i in infos if i.path in a._sa]
+        if len(sa) >= 2 and len(sa) == len(infos):
+            from ..engine import album_smart as AS
+            try:
+                st["tone_spread"] = float(AS.spread(sa))
+            except Exception:  # noqa: BLE001
+                pass
+        st["ref"] = bool(a.ref_path)
+        st["ref_name"] = os.path.basename(a.ref_path) if a.ref_path else ""
+        st["ref_matched"] = any((t.recipe or {}).get("refmatch") for t in a.tracks if getattr(t, "recipe", None))
+        st["meta"] = bool(a.artist_row.get_text().strip() and a.album_row.get_text().strip())
+        pre = getattr(a, "_pre_found", None)
+        st["pre_warn"] = sum(1 for f in pre if f["sev"] == "warn") if pre else 0
+        return st
 
     def assistant_run(self, action):
         """Rekomendowana operacja = istniejąca funkcja. Nic nie dzieje się bez kliknięcia użytkownika."""
@@ -218,6 +286,17 @@ class MainWindow(Adw.ApplicationWindow):
             self.views.set_visible_child_name("album")
             a.master_row.set_selected(M.ORDER.index("smart"))
             self.toast(tr("as_smart_on"))
+        elif action == "vocal_auto":                        # runs in the mode the USER chose (AUTO or ASSISTED)
+            self.views.set_visible_child_name("vocal")
+            if v.auto_mode != "manual":
+                v.smart_auto()
+        elif action == "album_auto":
+            self.views.set_visible_child_name("album")
+            if a.auto_mode != "manual":
+                a.smart_auto()
+        elif action == "album_ref":
+            self.views.set_visible_child_name("album")
+            a.ref_compare()
         elif action == "export":
             self.views.set_visible_child_name("album")
             a.start()
@@ -296,7 +375,10 @@ class MainWindow(Adw.ApplicationWindow):
     def _build_actions(self):
         v = self.vocal
         for name, cb in (("save-as", lambda: self.save_project(None)),
-                         ("undo", lambda: v.tl_action("undo")), ("redo", lambda: v.tl_action("redo")), ("cut", lambda: v.tl_action("cut")),
+                         ("undo", lambda: self.album.history("undo") if self.views.get_visible_child_name() == "album"
+                          else v.tl_action("undo")),
+                         ("redo", lambda: self.album.history("redo") if self.views.get_visible_child_name() == "album"
+                          else v.tl_action("redo")), ("cut", lambda: v.tl_action("cut")),
                          ("copy", lambda: v.tl_action("copy")), ("paste", lambda: v.tl_action("paste")),
                          ("silence", lambda: v.tl_action("silence")),
                          ("fx-intro", v.scratch_intro_dialog), ("fx-dj", v.dj_booth),

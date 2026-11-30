@@ -253,34 +253,53 @@ live GStreamer mixer and A/B player), `tests/` (test track generators).
 
 ## Smart Export & Quality Check
 
-Runs by itself when you click **Normalize / Export** in the Album tab.
+Runs by itself when you click **Normalize / Export** in the Album tab. The export itself always starts only by your click; Smart Export QC never re-exports, never changes the format, target, true-peak ceiling or any other export setting on its own.
 
-- **Before export** – source format (lossy source, low sample rate, bit depth, mono / multichannel), length (CD 4 s minimum, 79:57 disc limit), silence at the start/end, peaks over 0 dBTP, how much the limiter will have to cut for the chosen profile, LRA vs. profile, duplicate file names, tags and cover (size, square), existing files in the output folder. Profile requirements are corrected safely with **Apply advice and export** (CD → WAV 16 bit / 44.1 kHz, Apple Music → WAV 24 bit). Without warnings the export starts straight away.
-- **After export** – every generated file is decoded and checked: format of the profile (WAV bit depth / sample rate, MP3 320 kbps, AAC 256 kbps), real LUFS and true peak vs. the ceiling, complete length, tags, embedded cover, the one-file album's CUE. Both checks go into the report with the reason and a suggested fix; Mastering Doctor's sound check stays as it was.
+- **Before export** – source format (lossy source, low sample rate, bit depth, mono / multichannel), length (CD 4 s minimum, 79:57 disc limit), silence at the start/end, peaks over 0 dBTP, how much the limiter will have to cut for the chosen profile, LRA vs. profile, duplicate file names, tags and cover (size, square), existing files in the output folder. Profile requirements can be corrected with **Apply advice and export** (CD → WAV 16 bit / 44.1 kHz, Apple Music → WAV 24 bit) – only after your click. Without warnings the export starts straight away.
+- **After export** – every written file is decoded and checked against the settings you chose. Each finding is marked *critical* (the file does not meet the chosen settings) or *information*, with a likely cause and a suggested fix. **Check again** re-checks the written files without exporting again.
 
-## Smart Project Assistant
+| Check | WAV | MP3 / MP4 (AAC) |
+|---|---|---|
+| File present, readable (decodes) | ✓ | ✓ |
+| Container / codec of the chosen format | ✓ | ✓ (+ bitrate 320 / 256 kbps) |
+| Sample rate and bit depth of the WAV quality setting (16 bit 44.1 kHz / 24 bit source rate) | ✓ | – (lossy) |
+| Cut-short file (incomplete write) | ✓ by the WAV header's data size | only indirectly: length vs. the source |
+| Length vs. the source | ✓ (±0.08 s) | ✓ (±0.15 s, codec padding) |
+| Integrated LUFS vs. target, true peak vs. ceiling, LRA (measured, shown) | ✓ | ✓ |
+| Clipping (flat full-scale runs only) | ✓ | ✓ (after decoding) |
+| Silent holes inside a song (≥ 2 s, information only) | ✓ | ✓ |
+| Tags, embedded cover, one-file album CUE | tags ✓ / CUE ✓ | tags + cover ✓ |
 
-The ★ button in the header bar (next to the terminal) – for the whole project, not one tab. The number is how many steps are open; the colour shows errors / warnings.
+The checker also understands FLAC (header frame count) and 32-bit / float WAV, but the app does not export those formats.
 
-- Reads the state of the project: vocals (missing files, render errors, Smart Vocal 0.23 in progress, Smart Cleanup & Repair done or not, spots to listen to), Mastering Doctor, Smart Album Mastering, Smart Export & Quality Check (not exported / changed since export / issues after export), the last Smart Batch run.
-- **Next step** – one click runs the recommended existing feature (Smart Cleanup & Repair only on the vocals that still need it, Doctor, export with its checks, report, results folder). Nothing destructive runs without your click; every action stays undoable.
-- Remembers what was done with a fingerprint of each file (size + modification time), saved in the project – a finished operation is not offered again until the material changes; older projects simply start with nothing done.
+## Smart Assistant ★
+
+The ★ button in the header bar – one place for the whole project. It is a guide, not another processor: it reads the project and the results of the existing analyzers and only opens / runs an existing feature after your click. The number is how many steps are open; the colour shows errors / warnings.
+
+- **Vocals** – missing files and render errors, Smart Cleanup & Repair done or not, tracks without a preset or with *Reject Smart* (shown as your choice, never changed), and – measured when you open the ★ panel, read-only – the **role of every vocal** (lead, second lead, double, ad-lib, backing, unclear) and whether the ad-libs / backing are too loud against the lead (doubles are never called too loud).
+- **Album** – loudness and dynamics spread between songs (measured values), tone spread when Smart Album has analysed the songs, a Reference Track that was not compared yet, Mastering Doctor, missing artist / album title, warnings of the last pre-export check, export state.
+- **Modes** – in MANUAL it only informs; in SMART AUTO / SMART ASSISTED it can start the run of *that* mode. It never switches modes, presets, levels, the reference, the target or export settings by itself.
+- Remembers what was done with a fingerprint of each file (size + modification time), saved in the project – a finished operation is not offered again until the material changes. Every line says why (with the measured value); nothing that was not measured is claimed. *Project report* shows the same in SMART REPORT form.
 
 ## SMART REPORT
 
-Every Smart feature reports in the same way (Smart Vocal – Effects → Smart Cleanup & Repair → *SMART report…* or right-click a vocal; Cleanup & Repair; Smart Batch – the report button on each file; Smart Export – before and after export; Project Assistant – *Project report*):
+Every Smart feature reports in the same window and the same order (VOCALS, Smart Doctor, Smart Album, SMART AUTO, SMART ASSISTED, Reference Matching, Smart Batch, Export, Project):
 
-1. **Score** – only where something is measured: 100 minus a listed penalty for every problem found (slight −4, needs work −10, serious −20), with the analysis confidence; the calculation is shown under *Technical details*. The project report has no score.
-2. **What was found** – each area with its state (good / not found / slight / needs work / serious).
-3. **What SMART did** – *corrected*, *unchanged* (on purpose) and *not safely fixable* are kept apart. When nothing needed fixing it says so and the material stays as it was.
-4. **Result** – before / after (loudness, true peak, muted noise, repaired spots).
-5. **Recommendation** – ready / needs attention / problem, with **Accept / Reject** (Smart Vocal: Reject turns SMART corrections off for that track – the preset alone, Ctrl+Z undoes; Cleanup: Undo changes; Export: Fix and export / Cancel).
+1. **Assessment** – one plain status: *Ready*, *Partly improved*, *No correction needed*, *Needs listening*, *Could not be improved safely*; for the export *Export correct*, *Export has warnings*, *Export does not meet the chosen settings*. There is no 0–100 score.
+2. **Detected** – each area with its state.
+3. **Plan** – what SMART intended to do.
+4. **Done** – corrections really applied.
+5. **Skipped** – what was left unchanged and why (your choice, not safe, not needed, rolled back).
+6. **Verification** – the result of the check (see *Smart Verification*), round by round.
+7. **Before / After** – measured values.
+8. **Charts** – Spectrum Before / After / Reference (reference only when one was really used) plus Waveform, Dynamics, Stereo and Loudness, with loudness-matched A/B listening that the charts follow. When a report has no audio Before/After (project, pre-export check) it says so instead of drawing anything.
+9. **Recommendation** – with **Accept / Reject** where something can be applied.
 
-**Analyze all vocals** (Effects → Smart Cleanup & Repair ▸, also the Assistant's "Clean up"): Smart Vocal, Repair, Cleanup and Mastering Doctor for every vocal in the project, **nothing is changed yet** – one report with a *Summary* page and a page per vocal (switch *Apply to this vocal*). **Apply** makes all planned changes at once (one Ctrl+Z step); **Reject** changes nothing.
+Technical details stay under *Technical details*; internal ids are never shown. The window works down to 420 px width.
 
-**Cleanup section** – before you click, the report lists what will be removed after *Accept* and after *Reject*, with sizes: working copies in the cache (always recreatable) are deleted, files you can see (e.g. Smart Batch results you did not take) go to the **system trash**. Original files and everything the project uses are never removed; a file on a drive without a trash stays where it is.
+**Analyze all vocals** (Effects → Smart Cleanup & Repair ▸, also the Assistant): Smart Vocal, Repair, Cleanup and Mastering Doctor for every vocal, **nothing is changed yet** – one report with a *Summary* page and a page per vocal. **Apply** makes all planned changes at once (one Ctrl+Z step); **Reject** changes nothing.
 
-A re-run on unchanged material says *Unchanged since last analysis* instead of pretending new work. Clipping counts only truly flat (identical, repeated) samples – smooth wave tops near 0 dBFS are not reported or "repaired".
+**Cleanup section** – before you click, the report lists what will be removed after *Accept* and after *Reject*: working copies in the cache (always recreatable) are deleted, visible files you did not take go to the **system trash**. Original files and everything the project uses are never removed.
 
 ## Smart Album Mastering
 
@@ -326,8 +345,49 @@ Charts use real measurements only, are computed once in the background (the firs
 
 Known limitations (0.28): Smart Album mastering without a reference, Export check, Mastering Doctor and the Project report have no charts yet; the reference appears only in Spectrum and Loudness (it is another song with another length); the first measurement of a 6-minute song takes about 15–20 s; the decision engine is not yet connected to the existing SMART modules (planned for 0.29, Full Smart Automation).
 
+## Three ways of working: MANUAL, SMART AUTO, SMART ASSISTED
+
+Both tabs have a mode row. **MANUAL** is the default and works exactly as before – nothing runs automatically, all options stay visible. The SMART modes never force each other and never take the final decision away from you.
+
+- **SMART AUTO** – analyses the material, decides within what you allowed, runs the planned steps, verifies the result, rolls back what made it worse and shows one report with Before / After. Nothing is applied before **Accept**; **Reject** leaves the project as it was. One Accept = one Ctrl+Z step.
+- **SMART ASSISTED** – the same analysis, but first a **plan**: every proposed operation with its reason, value and risk, each one can be approved, changed or rejected. Only the approved operations run, then the same verification and report.
+
+**Your choices always win** – in this order: your explicit choice, saved settings, then a SMART decision only where you left freedom. SMART never changes presets, per-track settings, offsets, the backing track, mute/solo, levels you locked (padlock), *Reject Smart*, the reference, the loudness target, export format / quality / metadata / cover, song order, gaps or crossfades.
+
+### VOCALS
+New files load **without a preset** (*No preset*, decoded only); choosing a preset masters the track with a message and progress in the bottom bar. Older projects keep their saved presets. SMART AUTO / ASSISTED for vocals use Smart Cleanup & Repair (and keep the preset's sound: level, sibilance and dynamics of the voice are verified to stay the same) plus the **lead / ad-libs balance**:
+
+- Roles are recognised from the audio (envelope, coverage, phrase length; the file name is only a hint): *lead*, *second lead*, *double*, *ad-lib*, *backing*, *unclear*.
+- Ad-libs and backing are lowered only (never raised) to ≥ 6 dB under the lead, together ≥ 3 dB under it, max 12 dB, always audible.
+- **Doubles are never lowered by the ad-lib rule** – a double of the lead, of a second lead or of a chorus, and layers of a sung part (several tracks singing the same phrases) keep their proportion; in ASSISTED you may set another value yourself.
+- A name that contradicts the audio (e.g. a *ref* / *chorus* / *hook* track that measures like backing) makes the role unclear – no automatic change. Locked tracks and tracks outside the chosen selection are only used as reference, never changed.
+- **VOCALS → ALBUM** sends the mix to the Album tab.
+
+### ALBUM
+SMART AUTO / ASSISTED for one song (*Sample*) or the whole album: Mastering Doctor fixes + Reference Matching (if a reference is set) + loudness target check as one plan with a shared EQ budget (±2.5 dB per zone), album character kept (a song is corrected only where it is a real outlier). Full-song A/B. Export is never started automatically.
+
+## Smart Verification
+
+Every SMART module judges its own result the same way – *improved*, *no change*, *worse*, *not enough data*, *uncertain*, *problem that cannot be corrected safely*. More correction is never treated as better. A correction that made a measured problem worse or created a new one is rolled back and the safer version is kept (Mastering Doctor does not even offer it). At most **two rounds**: a second round runs only after a concrete rejection and only without the rolled-back corrections. The report lists every round: what was done, what the check showed, what was kept or rolled back. If the material was already fine the report says that SMART made no unnecessary changes.
+
+## Supported formats
+
+- **Input** – anything soundfile / FFmpeg decodes: WAV, FLAC, AIFF, OGG, MP3, M4A/AAC, … (lossy sources are flagged before export).
+- **Album export** – WAV 16 bit / 44.1 kHz (CD) or 24 bit at the source rate (Hi-Res), MP3 320 kbps, MP4 (AAC 256 kbps, with cover), optional one-file album WAV + CUE.
+- **Vocals** – merged vocals / vocals with the beat as WAV or MP3.
+
+## Known limitations (1.0.0-rc)
+
+- The quality of SMART results is only measured – your listening decides; nothing is claimed to *sound* better.
+- Role recognition is checked on synthetic material and a few real projects; an unnamed chorus stack with weakly correlated layers can still be taken as backing (use ASSISTED to check, or lock it).
+- Cancel stops the run between steps; a step already running in a worker finishes first (its result is discarded).
+- An album song is decoded twice (analysis + render); one match / AUTO job needs about 1.5 GB for a 6-minute song, jobs are queued by free RAM.
+- Export QC detects a cut-short file directly only for WAV; MP3 / MP4 only by length.
+- No resume of an interrupted SMART run (it starts again; finished analyses come from the cache).
+
 ## Version history
 
+- **1.0.0-rc** (release candidate, development line 0.29) – **Full Smart Automation**. Three modes in VOCALS and ALBUM: MANUAL (unchanged), **SMART AUTO** (analyse → decide → run → verify → report, nothing applied before Accept) and **SMART ASSISTED** (a plan with reasons; you approve, change or reject each step). One automation core with a shared EQ budget for Doctor, Reference Matching and loudness; whole-album AUTO keeping the album's character; **lead / ad-libs balance** with doubles, chorus and sung layers protected; **Smart Verification** (one verdict for every module, rollback of what got worse, max two rounds, rounds shown in the report); **Smart Export QC** checks the real written files against your settings (rate, bit depth, codec, cut-short WAV, length, LUFS / true peak / LRA, clipping, silent holes, tags) with *Check again*; **one SMART REPORT standard** in nine sections without a 0–100 score, charts for Doctor, Export and Smart Album, readable at 420 px; **Smart Assistant ★** knows the vocal roles, presets, modes, album consistency and export state. VOCALS: new files load without a preset; preset choice masters with progress; padlock level lock. ALBUM: full-song A/B.
 - **0.28.0** – **Smart Audio Intelligence**. **Charts in SMART REPORT**: Spectrum Before / After / Reference as the main view, plus Waveform, Dynamics, Stereo and Loudness views – real measurements, loudness-matched where it matters, honest notes; **Chart** next to Before / After listening (report, Smart Batch, Album A/B) that follows the player (heard version + real playback position). **Smart Intelligence Core** (one material profile per file with its own cache, one result model: detected / needs action / corrected / skipped / unsafe, confidence and severity) and a **decision engine** (material recognition, diagnosis from the existing analyzers, decisions with a shared EQ budget, preset character protected, "nothing to change" as a valid result) – the base for 0.29; the existing SMART modules keep their behaviour. Smart Reference Matching: the recommendation now says what still differs (tone, dynamics, stereo) and what you can do. Vocals: the preset of each track is shown and can be changed right on its timeline lane; preset changes can be undone / redone (a tile = one step).
 - **0.27.0** – **Smart Reference Matching**. The Reference Track (Album) now understands how a song should sound: **Compare** (analysis only: tone in 6 zones, dynamics, stereo, loudness – loudness matched, significance and confidence of every difference, what cannot be compared) and **Smart match** (an individual, partial correction per song – gentle EQ, glue only for uneven material, careful stereo width; the chosen mastering style keeps the direction and character presets are protected; every correction is re-analyzed, softened or withdrawn if it does not help, and SMART says plainly when nothing needs changing). One **SMART REFERENCE REPORT** (reference, analysis, actions, result, recommendation, technical details on demand) with loudness-matched **Before / After** listening; Apply / Leave unchanged / Undo; the original and the reference are never modified and the reference is never exported; results are cached and invalidated by any change. The reference never imposes loudness – the export profile still sets the level. **Redo** (Ctrl+Shift+Z / Ctrl+Y, Edit → Redo). Fixes: MP3 / M4A analyzed at their real sample rate, Smart mastering progress in the bottom bar, A/B Play after Mastering Doctor, no double tone correction with Smart mastering, memory-aware matching queue.
 - **0.26.0** – **Smart Studio Automation**. **Smart Vocal Cleanup & Smart Audio Repair** (Vocals): automatic, settings-free trimming of noise in silences and safe repair of clicks / short clipping, risky spots reported with times. **Smart Batch Processing**: many vocal files → per-file analysis (singing / speech / not a vocal) and preset choice, repair + cleanup, memory-aware queue, report. **Smart Export & Quality Check** (Album): technical check before export with safe profile corrections and verification of every generated file. **Smart Project Assistant** (★ in the header bar): project state, next step with one click, remembers finished work per file. **SMART REPORT**: one report standard for every Smart feature (score with shown calculation, found / done / result / recommendation, Accept / Reject, history). **Analyze all vocals → Apply** (one plan for every vocal, one undo step), **Cleanup** section in reports (working copies removed, unused results to the system trash, originals never touched), progress in the bottom bar. Stability: self-healing worker pool, memory-aware Batch queue, automatic cache pruning, NaN/Inf-safe loading, damaged projects load partially. Fix: song preview, row and chart for songs corrected by Mastering Doctor.

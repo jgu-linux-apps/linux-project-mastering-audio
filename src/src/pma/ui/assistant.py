@@ -28,9 +28,9 @@ class AssistantButton(Gtk.MenuButton):
         box.append(self.badge)
         self.set_child(box)
         self.pop = Gtk.Popover()
-        self.pop.set_size_request(460, -1)
+        self.pop.set_size_request(360, -1)          # fits a 420 px window (0.29 stage 8)
         self.set_popover(self.pop)
-        self.pop.connect("show", lambda *_: self.refresh(True))
+        self.pop.connect("show", lambda *_: (self.win.assistant_prepare(), self.refresh(True)))
         self.recs = []
         GLib.timeout_add(1500, self._tick)
 
@@ -93,7 +93,7 @@ class AssistantButton(Gtk.MenuButton):
             elif r["sev"] == "ok":
                 ic.add_css_class("success")
             row.append(ic)
-            row.append(Gtk.Label(label=self._text(r), wrap=True, xalign=0, hexpand=True, max_width_chars=44))
+            row.append(Gtk.Label(label=self._text(r), wrap=True, xalign=0, hexpand=True, max_width_chars=34))
             if r["action"]:
                 b = Gtk.Button(label=tr("as_act_" + r["action"]), valign=Gtk.Align.CENTER)
                 b.add_css_class("flat")
@@ -105,7 +105,7 @@ class AssistantButton(Gtk.MenuButton):
         rpb.add_css_class("flat")
         rpb.connect("clicked", lambda *_: self._report())
         col.append(rpb)
-        hint = Gtk.Label(label=tr("as_hint"), wrap=True, xalign=0, max_width_chars=56)
+        hint = Gtk.Label(label=tr("as_hint"), wrap=True, xalign=0, max_width_chars=44)
         hint.add_css_class("dim-label")
         hint.add_css_class("caption")
         col.append(hint)
@@ -122,8 +122,7 @@ class AssistantButton(Gtk.MenuButton):
 
     @staticmethod
     def _text(r):
-        a = {k: (round(v, 1) if isinstance(v, float) else v) for k, v in r["args"].items()}
-        return tr(r["key"], **a)
+        return A.text(r, tr)
 
     def _run(self, r):
         self.pop.popdown()

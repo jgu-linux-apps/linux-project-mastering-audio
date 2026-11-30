@@ -282,14 +282,23 @@ def check_path(path, context="album"):
     return m, f, fixes_of(f)
 
 
+def fix_out_path(path, recipe):
+    """Cache location of the corrected copy for (file, recipe) – the same for fix_path and SMART AUTO (0.29)."""
+    tag = "|g2" if recipe.get("glue") else ""          # glue peak guard (0.27) – older recipes keep their keys
+
+    def tup(v):                                         # a recipe read back from the project (JSON lists) = same key
+        return tuple(tup(i) for i in v) if isinstance(v, (list, tuple)) else v
+    items = sorted((k, [tup(e) for e in v] if k == "eq" else (list(v) if k == "glue" else v)) for k, v in recipe.items())
+    key = hashlib.sha1(f"{path}|{os.path.getmtime(path)}|{items}|v{VERSION}{tag}".encode()).hexdigest()[:16]
+    return os.path.join(CACHE, key, os.path.splitext(os.path.basename(path))[0] + ".wav")
+
+
 def fix_path(path, recipe, fixed_keys=()):
     """Process-pool job: renders the corrected copy into the cache (same file stem, WAV float) and re-checks it.
     Returns (fixed path, measurements after, findings after)."""
     from .common import load
-    tag = "|g2" if recipe.get("glue") else ""          # glue peak guard (0.27) – older recipes keep their keys
-    key = hashlib.sha1(f"{path}|{os.path.getmtime(path)}|{sorted(recipe.items())}|v{VERSION}{tag}".encode()).hexdigest()[:16]
-    d = os.path.join(CACHE, key)
-    out = os.path.join(d, os.path.splitext(os.path.basename(path))[0] + ".wav")
+    out = fix_out_path(path, recipe)
+    d = os.path.dirname(out)
     x, fs = load(path)
     if not os.path.exists(out):
         os.makedirs(d, exist_ok=True)

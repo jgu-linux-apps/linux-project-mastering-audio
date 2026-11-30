@@ -13,7 +13,8 @@ from dataclasses import asdict, dataclass, field
 SCHEMA = 1
 STATUSES = ("detected", "needs_action", "corrected", "skipped", "unsafe")
 ZONES = ("sub", "bass", "lowmid", "mid", "presence", "air")      # the one tone model (album_smart.ZONES)
-ACTIONS = ("eq", "hp", "dc", "polarity", "declip", "balance", "mono_below", "glue", "width", "gain", "repair", "none")
+ORIGINS = ("user", "smart")
+ACTIONS = ("eq", "hp", "dc", "polarity", "declip", "balance", "mono_below", "glue", "width", "gain", "repair", "clean", "none")
 
 
 class SmartError(ValueError):
@@ -109,8 +110,13 @@ class Proposal:
     finding: str = ""                # key of the Finding it answers
     reason: str = ""
     params: list = None              # e.g. glue [thr, ratio]
+    origin: str = "smart"            # 0.29: "user" = the user's explicit choice, "smart" = SMART's own idea
+    locked: bool = False             # 0.29: blocked by a user choice – kept in the run for the report, never applied
 
     def __post_init__(self):
+        if self.origin not in ORIGINS:
+            raise SmartError(f"unknown origin {self.origin!r}")
+        self.locked = bool(self.locked)
         if self.action not in ACTIONS:
             raise SmartError(f"unknown action {self.action!r}")
         if self.zone and self.zone not in ZONES:

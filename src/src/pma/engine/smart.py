@@ -16,7 +16,7 @@ from . import dsp
 from .. import log as L
 
 VERSION = 3             # goes into the render cache key – bump when the rules change
-SKIP = ("manual", "sample")
+SKIP = ("manual", "sample", "raw")
 
 # neutral vocal (dB relative to the reference region of each check) and max correction (dB)
 # (long-term average spectrum of a sung / spoken voice, close-miked)

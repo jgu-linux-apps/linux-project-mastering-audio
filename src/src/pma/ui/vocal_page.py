@@ -117,12 +117,13 @@ class VocalPage(Gtk.Box):
         self._offset_src = {}
         self.clipboard = None              # (ścieżka źródłowa, od, do) – sekundy czasu ścieżki
         self._preset_batch = None          # kafelek presetu: zmiany wszystkich ścieżek = jedno cofnięcie
+        self._tile_chosen = False          # 0.29: a tile picked this session -> new files get it, else "raw"
         self._quiet = 0                    # >0: zmiana z osi czasu / cofania – suwak nie zapisuje jej drugi raz
         self._pend = {}                    # (rodzaj, id) -> (obiekt, wartość przed zmianą, timer)
         self._redo = []                    # entries that restore undone states (Ctrl+Shift+Z / Ctrl+Y)
         self._undo = []                    # (rodzaj, obiekt, poprzednia wartość) – Ctrl+Z cofa ostatnią zmianę
         self.fs = None
-        self.album_preset = "studio"
+        self.album_preset = "raw"
         self.busy = False
         self.peak_hold = (-90.0, 0.0)
         self.manual = {**V.MANUAL_DEFAULT, **i18n.load_settings().get("vocal_manual", {})}
@@ -149,11 +150,22 @@ class VocalPage(Gtk.Box):
         self.append(bar)
         self.append(self.stack)
         self.bottom, self.status, self.progress, self.merge_btn = C.bottom_bar(tr("merge"), self.start_merge)
+        self.auto_cancel_btn = Gtk.Button(label=tr("cancel"), visible=False, valign=Gtk.Align.CENTER)
+        self.auto_cancel_btn.connect("clicked", lambda *_: self.smart_auto_cancel())
+        self.bottom.insert_child_after(self.auto_cancel_btn, self.bottom.get_first_child())
         self.merge_bk_btn = Gtk.Button(label=tr("merge_bk_btn").upper(), tooltip_text=tr("merge_with_bk"))
         self.merge_bk_btn.add_css_class("master-btn")
         self.merge_bk_btn.add_css_class("merge-bk-btn")
         self.merge_bk_btn.connect("clicked", lambda *_: self.start_merge(True))
         self.bottom.insert_child_after(self.merge_bk_btn, self.bottom.get_first_child())
+        self.album_btn = Gtk.Button(tooltip_text=tr("ho_btn_tip"), valign=Gtk.Align.CENTER)
+        hb_ = Gtk.Box(spacing=6)
+        hb_.append(Gtk.Label(label=tr("ho_btn")))
+        hb_.append(Gtk.Image(icon_name="go-next-symbolic"))
+        self.album_btn.set_child(hb_)
+        self.album_btn.add_css_class("pill")
+        self.album_btn.connect("clicked", lambda *_: self.handoff_album())
+        self.bottom.insert_child_after(self.album_btn, self.merge_bk_btn)
         self.merge_btn.set_label(tr("merge_vocals_btn").upper())
         self.merge_btn.set_tooltip_text(tr("merge_vocals"))
         self.player_bar = self._player_bar()
@@ -165,6 +177,7 @@ class VocalPage(Gtk.Box):
         drop.connect("drop", lambda _t, v, *_: (self.add_files(C.collect_audio(v.get_files())[0]), True)[1])
         self.add_controller(drop)
         GLib.timeout_add(150, self._tick)
+        self._tile_chosen = False          # the default tile is set while building – that is not the user's choice
         self._update()
 
     # ================================================================ UI
@@ -182,7 +195,7 @@ class VocalPage(Gtk.Box):
                             max_children_per_line=12, min_children_per_line=2, column_spacing=8, row_spacing=8)
         self.cards = {}
         first = None
-        for key in V.PRESET_ORDER:
+        for key in V.TRACK_ORDER:                     # 0.29: "Bez presetu" first – new files start without preset
             b = Gtk.ToggleButton()
             b.add_css_class("preset-card")
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -201,7 +214,7 @@ class VocalPage(Gtk.Box):
             b.connect("toggled", self._on_card, key)
             self.cards[key] = b
             cards.append(b)
-        self.cards["studio"].set_active(True)
+        self.cards["raw"].set_active(True)
         g.add(cards)
         col.append(g)
         col.append(self._timeline_group())
@@ -340,7 +353,7 @@ class VocalPage(Gtk.Box):
         self.timeline.on_commit = lambda kind, obj, old: self._push_undo((kind, obj, old))
         self.timeline.on_context = self._tl_context
         self.timeline.on_preset = self._tl_preset
-        self.timeline.preset_label = lambda t: tr("vp_" + t.preset) if t.preset in V.PRESET_ORDER else ""
+        self.timeline.preset_label = lambda t: tr("vp_" + t.preset) if t.preset in V.TRACK_ORDER else ""
         self.timeline.on_heights = lambda: None
         self.timeline.on_trim = lambda t, a, b: t in self._all() and self._edit(t, ["trim", a, b])
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -522,12 +535,43 @@ class VocalPage(Gtk.Box):
         hsb = Gtk.MenuButton(child=hb, popover=Gtk.Popover(child=pop_box), tooltip_text=tr("tl_h_tip"))
         hsb.add_css_class("flat")
         bar.append(hsb)
+        # 0.29 SMART AUTO: tryb pracy (domyślnie MANUAL – nic się nie zmienia) + przycisk uruchomienia
+        # osobny, wąski wiersz pod paskiem: pasek narzędzi nie robi się szerszy (okno 420 px)
+        arow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, halign=Gtk.Align.END, margin_end=10, margin_bottom=4,
+                           max_children_per_line=3, column_spacing=8, row_spacing=4)   # wraps in a 420-px window
+        self.auto_status = Gtk.Label(xalign=1, ellipsize=3, hexpand=True, css_classes=["dim-label", "caption"])
+        arow.append(self.auto_status)
+        modes = Gtk.Box()
+        modes.add_css_class("linked")
+        self.auto_mode = "manual"
+        self.auto_btns = {}
+        first = None
+        for key, lab, tip in (("manual", "auto_mode_manual", "auto_mode_manual_tip"),
+                              ("auto", "auto_mode_auto", "auto_mode_auto_tip"),
+                              ("assisted", "auto_mode_assisted", "auto_mode_assisted_tip")):
+            b = Gtk.ToggleButton(label=tr(lab), tooltip_text=tr(tip), active=(key == "manual"), group=first)
+            first = first or b
+            b.connect("toggled", lambda b, key=key: b.get_active() and self.set_auto_mode(key))
+            self.auto_btns[key] = b
+            modes.append(b)
+        arow.append(modes)
+        rb = Gtk.Box(spacing=6)
+        rb.append(Gtk.Image(icon_name="media-playback-start-symbolic"))
+        rb.append(Gtk.Label(label=tr("auto_run_short")))
+        self.auto_run_btn = Gtk.Button(child=rb, tooltip_text=tr("auto_run") + " – " + tr("auto_run_tip"), visible=False)
+        self.auto_run_btn.add_css_class("suggested-action")
+        self.auto_run_btn.connect("clicked", lambda *_: self.smart_auto())
+        arow.append(self.auto_run_btn)
+        self.auto_row = arow
         sp = Gtk.Box(hexpand=True)
         bar.append(sp)
         for icon, tip, f in (("zoom-out-symbolic", tr("tl_zoom_out"), 1.25), ("zoom-in-symbolic", tr("tl_zoom_in"), 0.8),
                              ("zoom-fit-best-symbolic", tr("tl_zoom_fit"), 0)):
             bar.append(btn(icon, tip, lambda f=f: self._tl_zoom(f)))
-        return bar
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        outer.append(bar)
+        outer.append(self.auto_row)
+        return outer
 
     def set_tool(self, name):
         """Jedno miejsce zmiany narzędzia – przyciski na pasku i menu Edycja zawsze zgodne."""
@@ -612,6 +656,7 @@ class VocalPage(Gtk.Box):
                 dst.append(inverse)
                 self.win.toast(tr(("tl_undone_" if act == "undo" else "tl_redone_") + key))
                 self.timeline.queue_draw()
+                self._auto_refresh()
                 return
             self.win.toast(tr("tl_nothing_" + act))
             return
@@ -998,7 +1043,7 @@ class VocalPage(Gtk.Box):
         for t in tracks:
             step_repair(t)
 
-    def _smart_clean_apply(self, tracks, res, show=True):
+    def _smart_clean_apply(self, tracks, res, show=True, push=True):
         entries = []
         for t in tracks:
             r = res.get(t, {})
@@ -1018,8 +1063,9 @@ class VocalPage(Gtk.Box):
                     self._post(t)
             # ponowne uruchomienie na niezmienionym materiale: raport nie udaje nowej obróbki
             r["unchanged"] = getattr(self, "_sc_prev", {}).get(t, False) and len(entries) == n0
-        if entries:
+        if entries and push:
             self._push_undo(("batch", tuple(entries), None) if len(entries) > 1 else entries[0])
+        if entries:
             self.timeline.queue_draw()
         for t in tracks:                                     # asystent: ten materiał już sprawdzony
             r = res.get(t, {})
@@ -1061,6 +1107,405 @@ class VocalPage(Gtk.Box):
                         accept_label=tr("rp_keep"), reject_label=tr("rp_undo"))
         self._sc_dialog = d
         d.present()
+
+    # ================================================================ SMART AUTO (0.29) – wokale
+    def set_auto_mode(self, mode):
+        """MANUAL = dotychczasowa praca (nic nie jest uruchamiane), SMART AUTO = przycisk „Uruchom SMART AUTO”."""
+        self.auto_mode = mode
+        if self.auto_btns[mode].get_active() is False:
+            self.auto_btns[mode].set_active(True)
+        self.auto_run_btn.set_visible(mode in ("auto", "assisted"))
+        self.auto_run_btn.set_tooltip_text(tr("asp_run_tip") if mode == "assisted" else tr("auto_run") + " – " + tr("auto_run_tip"))
+        self._auto_status(tr("auto_s_ready") if mode == "auto" else (tr("asp_s_ready") if mode == "assisted" else ""))
+        self._auto_refresh()
+
+    def _auto_applied(self, t):
+        """Czy wynik zaakceptowanego SMART AUTO nadal jest na ścieżce (po Ctrl+Z – nie, po Redo – znów tak)."""
+        sig = getattr(t, "auto_sig", None)
+        if not sig:
+            return False
+        rep, op = sig
+        return (rep is None or t.repaired == rep) and (op is None or any(o is op or list(o) == list(op) for o in t.ops))
+
+    def _auto_refresh(self):
+        """Stała informacja przy przycisku: dla ilu wokali SMART AUTO jest zastosowany."""
+        if not hasattr(self, "auto_status") or getattr(self, "_job", None):
+            return
+        live = [t for t in self.tracks if not t.error]
+        n = sum(1 for t in live if self._auto_applied(t))
+        last = getattr(self, "_auto_last", None)
+        checked = sum(1 for t in live if last and t in last["checked"])
+        if not n and last and not last["changed"] and checked:          # przebieg bez potrzeby zmian
+            n, txt = checked, tr("auto_s_done_nochange", c=checked, total=len(live))
+        elif n:
+            txt = tr("auto_s_applied", n=n, c=max(checked, n), total=len(live))
+        if n:
+            self.auto_status.set_text("✓ " + txt)
+            self.auto_status.set_tooltip_text(tr("auto_s_applied_tip"))
+            self.auto_status.remove_css_class("dim-label")
+            self.auto_status.add_css_class("success")
+        else:
+            self.auto_status.remove_css_class("success")
+            self.auto_status.add_css_class("dim-label")
+            if self.auto_status.get_text().startswith("✓"):
+                self.auto_status.set_text(tr("auto_s_ready") if self.auto_mode == "auto" else "")
+        for t in live:
+            lb = t.w.get("auto_lb") if hasattr(t, "w") else None
+            if lb is not None:
+                lb.set_visible(self._auto_applied(t))
+
+    def _auto_status(self, text):
+        """Stan SMART AUTO: mały napis obok przełącznika + dolny pasek (jak dotąd)."""
+        self.auto_status.set_text(text)
+        self.auto_status.set_tooltip_text(text or None)
+        if text and not getattr(self, "_job", None):
+            self.status.set_text(text)
+
+    def smart_auto(self, tracks=None):
+        """SMART AUTO dla wokali projektu: analiza -> plan -> istniejące Repair / Cleanup -> weryfikacja -> raport.
+        Nic nie trafia do projektu przed „Akceptuj” (wtedy jeden krok Ctrl+Z). Pomijane: wyciszone ścieżki,
+        Odrzuć Smart (smart_off), preset Sample, materiał, który nie jest wokalem. Eksport nigdy nie startuje."""
+        from ..engine.intel.auto import vocal as AV
+        tracks = [t for t in (self.tracks if tracks is None else tracks) if t in self.tracks and not t.error]
+        if not tracks:
+            self.win.toast(tr("dr_no_vocals"))
+            return
+        if getattr(self, "_job", None) or getattr(self, "_sc_running", False) or getattr(self, "_an_running", False):
+            self._job_busy_toast()
+            return
+        gen = getattr(self, "_auto_gen", 0) + 1
+        self._auto_gen = gen
+        out, futs = {}, {}
+        self._auto_futs = futs
+        self._job_start("auto_job", len(tracks))
+        self.auto_status.set_text(tr("auto_s_working"))
+        self.auto_cancel_btn.set_visible(True)
+        self.auto_run_btn.set_sensitive(False)
+        for t in tracks:
+            if t.mute:
+                out[t] = dict(skip="auto_v_skip_muted", name=os.path.basename(t.path))
+                self._job_step()
+                continue
+            already = any(o[0] == "clean" for o in t.ops)
+            f = self.ex.submit(AV.run_track, t.path, t.preset, t.smart_off, already, t.offset_ms,
+                               self.backing.path if getattr(self, "backing", None) else None,
+                               dict(t.manual) if t.manual else None, os.path.basename(t.path))
+            futs[t] = f
+            f.add_done_callback(lambda f, t=t: GLib.idle_add(self._auto_one, gen, tracks, out, t, f))
+        if not futs:
+            self._auto_finish(gen, tracks, out)
+
+    def _auto_one(self, gen, tracks, out, t, f):
+        if gen != getattr(self, "_auto_gen", 0):
+            return False                                     # anulowany przebieg – wynik odrzucony
+        try:
+            out[t] = f.result()
+        except Exception as e:  # noqa: BLE001
+            out[t] = dict(error=f"{type(e).__name__}: {e}", name=os.path.basename(t.path))
+            L.log(f"{os.path.basename(t.path)}: SMART AUTO: {e}", "error", tag="smart")
+        self._job_step(os.path.basename(t.path))
+        if len(out) == len(tracks):
+            self._auto_finish(gen, tracks, out)
+        return False
+
+    def smart_auto_cancel(self):
+        """Anuluj w trakcie: wyniki odrzucone, nic nie zmienione w projekcie, robocze podglądy usunięte."""
+        self._auto_gen = getattr(self, "_auto_gen", 0) + 1
+        for f in getattr(self, "_auto_futs", {}).values():
+            f.cancel()
+        self._auto_futs = {}
+        self.auto_cancel_btn.set_visible(False)
+        self.auto_run_btn.set_sensitive(True)
+        if getattr(self, "_job", None) and self._job["key"] == "auto_job":
+            self._job_end()
+        self._auto_status(tr("auto_s_cancelled"))
+        self.win.toast(tr("auto_s_cancelled"))
+        L.log("SMART AUTO: anulowano – projekt bez zmian", tag="smart")
+
+    # ---------------------------------------------------------------- 0.29 etap 6: balans wokali + ASSISTED
+    def _balance_specs(self):
+        """What is heard now: every audible vocal (dry + effect at its FX, offset and edits applied, current volume)."""
+        objs = self._all() + ([self.backing] if self.backing else [])
+        out = []
+        for t in self.tracks:
+            if t.dry and not t.error and self._audible(t, objs):
+                out.append((t, dict(name=os.path.basename(t.path), dry=t.dry, wet=t.wet, fx_gain=V.fx_gain(t.fx),
+                                    volume_db=t.volume_db, locked=bool(getattr(t, "vol_lock", False) or t.smart_off))))
+        return out
+
+    def _auto_finish(self, gen, tracks, out):
+        """Per-track runs done -> measure the lead / ad-libs balance (same job for AUTO and ASSISTED)."""
+        from ..engine.intel.auto import balance as BAL
+        specs = self._balance_specs()
+        # a run over chosen tracks: the other vocals are measured (reference / context) but locked – never changed
+        chosen = set(tracks)
+        specs = [(t, dict(sp, locked=sp["locked"] or t not in chosen)) for t, sp in specs]
+        if len(specs) < 2 or not any(t in chosen for t, _sp in specs):
+            return self._auto_after_balance(gen, tracks, out, None, specs)
+        f = self.ex.submit(BAL.plan, [sp for _t, sp in specs])
+
+        def got(fu):
+            if gen != getattr(self, "_auto_gen", 0):
+                return False
+            try:
+                bal = fu.result()
+            except Exception as e:  # noqa: BLE001
+                bal = dict(error=str(e)[:200])
+                L.log(f"balans wokali: {e}", "error", tag="smart")
+            self._auto_after_balance(gen, tracks, out, bal, specs)
+            return False
+        f.add_done_callback(lambda fu: GLib.idle_add(got, fu))
+
+    def _auto_after_balance(self, gen, tracks, out, bal, specs):
+        if self.auto_mode == "assisted":
+            return self._assist_plan(gen, tracks, out, bal, specs)
+        cuts = {}
+        if bal and not bal.get("error"):
+            names = {sp["name"]: t for t, sp in specs}
+            cuts = {names[x["name"]]: x["cut"] for x in bal["tracks"] if x["cut"] > 0 and x["name"] in names}
+        self._auto_present(gen, tracks, out, bal, cuts)
+
+    def _auto_present(self, gen, tracks, out, bal, cuts, decided=None):
+        """Report + Accept / Reject. cuts {track: dB} = balance changes; decided = ASSISTED choices (report)."""
+        from ..engine import report as RP
+        from .smart_report import SmartReport
+        self.auto_cancel_btn.set_visible(False)
+        self.auto_run_btn.set_sensitive(True)
+        self._job_end()
+        self._auto_futs = {}
+        reps, plan = [], {}
+        for t in tracks:
+            r = out.get(t) or dict(error="?", name=os.path.basename(t.path))
+            reps.append(RP.vocal_auto(os.path.basename(t.path), r, tr))
+            if r.get("after") and (r.get("repaired") or r.get("op")):
+                plan[t] = r
+        previews = [r["after"] for r in out.values() if r.get("after")]
+        if bal is not None:
+            reps.append(RP.vocal_balance(bal, {os.path.basename(t.path): c for t, c in cuts.items()}, tr, decided))
+        changes = bool(plan) or bool(cuts)
+        self._auto_status(tr("auto_s_result") if changes else tr("auto_s_done"))
+        if len(reps) > 1:
+            reps.insert(0, RP.vocal_auto_summary(reps, tr, len(plan) + len(cuts)))
+
+        def drop_previews():
+            for p in previews:
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+        def accept(_i):
+            res = {t: dict(new=r.get("repaired"), op=r.get("op"), repair=r.get("rep") or [])
+                   for t, r in plan.items() if t in self.tracks}
+            for t, r in res.items():
+                if r["new"] == t.repaired:
+                    r["new"] = None
+                if r["op"] and any(o[0] == "clean" for o in t.ops):
+                    r["op"] = None
+            self._sc_prev = {}
+            entries = self._smart_clean_apply(list(res), res, show=False, push=False)
+            for t, c in cuts.items():                        # balance: the existing track volume (one batch too)
+                if t in self.tracks and c > 0:
+                    entries.append(("volume", t, t.volume_db))
+                    self._quiet += 1
+                    try:
+                        t.w["vol"].set_value(round((t.volume_db - c) * 2) / 2)
+                    finally:
+                        self._quiet -= 1
+                    t.bal_sig = t.volume_db
+            if entries:                                      # Repair + Cleanup + balance = ONE Ctrl+Z
+                self._push_undo(("batch", tuple(entries), None) if len(entries) > 1 else entries[0])
+                self.mixer.update_volumes()
+            for t in res:                                    # znak „SMART AUTO zastosowany” (liczony ze stanu ścieżki)
+                t.auto_sig = (t.repaired, plan[t].get("op"))
+            self._auto_last = dict(changed=set(res), checked={t for t in tracks if not (out.get(t) or {}).get("skip")
+                                                              and not (out.get(t) or {}).get("error")})
+            drop_previews()
+            self._auto_status(tr("auto_s_accepted"))
+            self._auto_refresh()
+            self.win.toast(tr("auto_accepted", n=len(res)))
+            L.log(f"SMART: zaakceptowano {len(res)} wokali + balans {len(cuts)} ścieżek ({len(entries)} zmian, jeden krok cofania)", tag="smart")
+            return False
+
+        def reject(_i):
+            from .smart_report import remove_items
+            drop_previews()
+            used = {t.repaired for t in self.tracks if t.repaired}
+            gone = [RP.cleanup_item(r["repaired"], "cache", "") for r in plan.values()
+                    if r.get("repaired") and r["repaired"] not in used]
+            remove_items(gone, self.win.protected_paths())
+            self._auto_status(tr("auto_s_rejected"))
+            self.win.toast(tr("auto_rejected"))
+            return False
+        self._auto_plan = plan
+        d = SmartReport(self.win, reps, on_accept=accept if changes else None, on_reject=reject if changes else None,
+                        accept_label=tr("auto_accept"), reject_label=tr("auto_reject"))
+        if not changes:
+            d.connect("close-request", lambda *_: (drop_previews(), False)[1])
+            self._auto_last = dict(changed=set(), checked={t for t in tracks if not (out.get(t) or {}).get("skip")
+                                                           and not (out.get(t) or {}).get("error")})
+            self._auto_refresh()
+        self._auto_dialog = d
+        d.present()
+
+    def _assist_plan(self, gen, tracks, out, bal, specs):
+        """SMART ASSISTED: the same analysis as AUTO, shown as a plan – nothing is applied before the user decides."""
+        from ..engine import report as RP
+        from .assisted_plan import AssistedPlan
+        self._job_end()
+        self.auto_cancel_btn.set_visible(False)
+        self.auto_run_btn.set_sensitive(True)
+        groups = []
+        for t in tracks:
+            r = out.get(t) or {}
+            name = os.path.basename(t.path)
+            items = []
+            if r.get("skip") or r.get("error"):
+                items.append(dict(id=f"i:{name}", info=True, text=tr(r["skip"]) if r.get("skip") else tr("auto_rec_error")))
+            else:
+                v = r.get("verify") or {}
+                ok_ = v.get("status") == "verified"
+                if r.get("repaired"):
+                    n = sum(x["n"] for x in r.get("rep") or [] if x["fixed"])
+                    items.append(dict(id=f"r:{name}", text=tr("asp_repair", n=n), why=tr("asp_repair_why"), safe=ok_,
+                                      risk=None if ok_ else tr("asp_risk_verify")))
+                elif r.get("rep") is not None:
+                    items.append(dict(id=f"ir:{name}", info=True, text=tr("asp_no_repair")))
+                if r.get("op"):
+                    op = r["op"]
+                    items.append(dict(id=f"c:{name}", text=tr("asp_clean", h=op[1], g=len(op[3])), why=tr("asp_clean_why"),
+                                      safe=ok_, risk=None if ok_ else tr("asp_risk_verify")))
+                elif "clean" in r:
+                    items.append(dict(id=f"ic:{name}", info=True, text=tr("asp_no_clean")))
+            items.append(dict(id=f"p:{name}", info=True, text=tr("asp_preset_kept", p=tr("vp_" + t.preset))))
+            groups.append(dict(title=name, subtitle=tr("asp_track_sub"), items=items))
+        bal_items = []
+        if bal and not bal.get("error") and not bal.get("reason") == "bal_r_no_lead":
+            for x in bal["tracks"]:
+                role = tr("bal_role_" + x["role"])
+                if x["role"] in ("lead", "lead2"):
+                    bal_items.append(dict(id=f"bi:{x['name']}", info=True, text=f"{x['name']} – {role}",
+                                          why=tr("bal_lead_ref", l=x["level"])))
+                elif x["role"] == "double":                      # a double keeps its proportion unless the user says so
+                    bal_items.append(dict(id=f"b:{x['name']}", text=tr("asp_bal_double", n=x["name"]), value=2.0,
+                                          vmin=0.0, vmax=12.0, unit="dB", safe=False, checked=False,
+                                          why=tr("bal_rel", b=x["rel"], a=x["rel"]), risk=None))
+                elif x["cut"] > 0:
+                    bal_items.append(dict(id=f"b:{x['name']}", text=tr("asp_bal_cut", n=x["name"], r=role), value=x["cut"],
+                                          vmin=0.0, vmax=12.0, unit="dB", safe=True,
+                                          why=tr("bal_rel", b=x["rel"], a=x["rel_after"])))
+                elif not x["certain"] and x["role"] != "lead":
+                    bal_items.append(dict(id=f"b:{x['name']}", text=tr("asp_bal_unsure", n=x["name"], r=role), value=6.0,
+                                          vmin=0.0, vmax=12.0, unit="dB", safe=False, checked=False,
+                                          why=tr("bal_rel", b=x["rel"], a=round(x["rel"] - 6.0, 1)),
+                                          risk=tr("asp_bal_risk")))
+                else:
+                    bal_items.append(dict(id=f"bi:{x['name']}", info=True, text=f"{x['name']} – {role}",
+                                          why=RP.auto_reason(x["reason"], tr)))
+            if bal.get("group_before") is not None:
+                bal_items.append(dict(id="bi:group", info=True, text=tr("bal_group", b=bal["group_before"], a=bal["group_after"])))
+        elif bal is not None:
+            bal_items.append(dict(id="bi:none", info=True, text=tr("bal_r_no_lead") if bal and bal.get("reason") == "bal_r_no_lead"
+                                  else tr("bal_err")))
+        if bal_items:
+            groups.append(dict(title=tr("bal_title"), subtitle=tr("bal_sub"), items=bal_items))
+        self._auto_status(tr("asp_s_plan"))
+
+        def run(sel):
+            self._assist_execute(gen, tracks, out, bal, specs, sel)
+
+        def reject():
+            for r in out.values():
+                if r.get("after"):
+                    try:
+                        os.remove(r["after"])
+                    except OSError:
+                        pass
+            self._auto_status(tr("asp_s_rejected"))
+            self.win.toast(tr("asp_rejected"))
+        d = AssistedPlan(self.win, tr("asp_title_vocal"), tr("asp_intro"), groups, run, reject)
+        self._assist_dialog = d
+        d.present()
+
+    def _assist_execute(self, gen, tracks, out, bal, specs, sel):
+        """Only the approved operations: Repair / Cleanup per track (a subset is verified again), balance with the
+        user's values (re-measured). Then the usual report with Before/After and Accept / Reject of the whole result."""
+        from ..engine.intel.auto import balance as BAL
+        from ..engine.intel.auto import vocal as AV
+        out2, jobs_ = {}, []
+        for t in tracks:
+            r = dict(out.get(t) or {})
+            name = os.path.basename(t.path)
+            use_r, use_c = bool(sel.get(f"r:{name}")), bool(sel.get(f"c:{name}"))
+            if r.get("skip") or r.get("error") or not (r.get("repaired") or r.get("op")):
+                out2[t] = r
+                continue
+            had = (bool(r.get("repaired")), bool(r.get("op")))
+            r["decided"] = dict(repair=use_r if had[0] else None, clean=use_c if had[1] else None)
+            if not r.get("repaired"):
+                use_r = False
+            if not r.get("op"):
+                use_c = False
+            if (use_r, use_c) == had:
+                out2[t] = r                                 # exactly the verified set
+                continue
+            if r.get("after"):
+                try:
+                    os.remove(r["after"])
+                except OSError:
+                    pass
+            if not (use_r or use_c):
+                r.update(repaired=None, op=None, after=None, lufs_after=None)
+                out2[t] = r
+                continue
+            jobs_.append((t, r, self.ex.submit(AV.verify_choice, t.path, r["repaired"] if use_r else None,
+                                               r["op"] if use_c else None, r["run_id"] + ("r" if use_r else "") + ("c" if use_c else ""))))
+        fixed = {}
+        names = {sp["name"]: t for t, sp in specs}
+        for x in (bal or {}).get("tracks", []):
+            if x["name"] in names and x["role"] not in ("lead", "lead2"):
+                k = f"b:{x['name']}"
+                fixed[x["name"]] = sel.get(k) if k in sel else (None if x["cut"] > 0 or not x["certain"] else 0.0)
+        left = [len(jobs_) + (1 if bal and not bal.get("error") and fixed else 0)]
+        bal2 = [bal]
+        self._job_start("asp_job", max(1, left[0]))
+
+        def done():
+            left[0] -= 1
+            self._job_step()
+            if left[0] <= 0 and gen == getattr(self, "_auto_gen", 0):
+                cuts = {}
+                b = bal2[0]
+                if b and not b.get("error"):
+                    cuts = {names[x["name"]]: x["cut"] for x in b["tracks"] if x["cut"] > 0 and x["name"] in names}
+                self._auto_present(gen, tracks, out2, b, cuts, decided=sel)
+            return False
+        for t, r, f in jobs_:
+            def got(fu, t=t, r=r):
+                try:
+                    v = fu.result()
+                    r.update(v)
+                except Exception as e:  # noqa: BLE001
+                    r.update(error=str(e)[:200])
+                if not r.get("after"):
+                    r.update(repaired=None, op=None)
+                out2[t] = r
+                return done()
+            f.add_done_callback(lambda fu, got=got: GLib.idle_add(got, fu))
+        if bal and not bal.get("error") and fixed:
+            fb = self.ex.submit(BAL.plan, [sp for _t, sp in specs], None, fixed)
+
+            def gotb(fu):
+                try:
+                    bal2[0] = fu.result()
+                    bal2[0]["assisted"] = True
+                except Exception as e:  # noqa: BLE001
+                    bal2[0] = dict(error=str(e)[:200])
+                return done()
+            fb.add_done_callback(lambda fu: GLib.idle_add(gotb, fu))
+        if left[0] == 0:
+            left[0] = 1
+            done()
 
     # ================================================================ postęp operacji SMART (dolny pasek)
     def _job_start(self, key, total):
@@ -1237,7 +1682,7 @@ class VocalPage(Gtk.Box):
             hist = tr("rp_hist_same") if same else (tr("rp_hist_changed") if prev else None)
             rp = RP.vocal_smart(d, tr, hist)
             rp["charts"] = dict(before=self._src(t), after=t.dry if t.dry and os.path.exists(t.dry) else None,
-                                after_label=tr("vp_" + t.preset) if t.preset in V.PRESET_ORDER else None)
+                                after_label=tr("vp_" + t.preset) if t.preset in V.TRACK_ORDER else None)
             if same:
                 rp["status"] = "unchanged"
             reps.append(rp)
@@ -1392,7 +1837,7 @@ class VocalPage(Gtk.Box):
                 o.manual = dict(vals)
             L.log(f"{os.path.basename(t.path)}: Ręczny (własne ustawienia)", tag="ui")
             if t.preset != "manual":
-                t.w["dd"].set_selected(V.PRESET_ORDER.index("manual"))   # -> _on_track_preset -> render
+                t.w["dd"].set_selected(V.TRACK_ORDER.index("manual"))   # -> _on_track_preset -> render
             else:
                 self._render(t)
             for c in t.clips:
@@ -1708,7 +2153,7 @@ class VocalPage(Gtk.Box):
             key, fx = old
             self._quiet += 1
             try:
-                obj.w["dd"].set_selected(V.PRESET_ORDER.index(key))     # -> _on_track_preset (render), no new entry
+                obj.w["dd"].set_selected(V.TRACK_ORDER.index(key))     # -> _on_track_preset (render), no new entry
                 if obj.fx != fx:
                     obj.fx = fx
                     obj.w["fx"].set_value(fx)
@@ -2061,18 +2506,26 @@ class VocalPage(Gtk.Box):
         names.append(title)
         names.append(sub)
         spin = Gtk.Spinner(valign=Gtk.Align.CENTER)
-        dd = Gtk.DropDown.new_from_strings([tr("vp_" + k) for k in V.PRESET_ORDER])
-        dd.set_selected(V.PRESET_ORDER.index(t.preset))
+        dd = Gtk.DropDown.new_from_strings([tr("vp_" + k) for k in V.TRACK_ORDER])
+        dd.set_selected(V.TRACK_ORDER.index(t.preset))
         dd.set_valign(Gtk.Align.CENTER)
         dd.connect("notify::selected", self._on_track_preset, t)
         mute = Gtk.ToggleButton(icon_name="audio-volume-muted-symbolic", tooltip_text=tr("mute"),
                                 active=t.mute, valign=Gtk.Align.CENTER)
         mute.add_css_class("flat")
         mute.connect("toggled", self._on_mute, t)
+        lock = Gtk.ToggleButton(icon_name="changes-prevent-symbolic", tooltip_text=tr("bal_lock_tip"),
+                                active=bool(getattr(t, "vol_lock", False)), valign=Gtk.Align.CENTER)
+        lock.add_css_class("flat")
+        lock.connect("toggled", lambda b, t=t: setattr(t, "vol_lock", b.get_active()))
         rm = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=tr("remove"), valign=Gtk.Align.CENTER)
         rm.add_css_class("flat")
         rm.connect("clicked", lambda *_: self.remove(t))
-        for w in (badge, names, spin, dd, mute, rm):
+        auto_lb = Gtk.Label(label="✓ SMART AUTO", valign=Gtk.Align.CENTER, visible=self._auto_applied(t),
+                            tooltip_text=tr("auto_s_applied_tip"))
+        auto_lb.add_css_class("caption")
+        auto_lb.add_css_class("success")
+        for w in (badge, names, spin, auto_lb, dd, mute, lock, rm):
             top.append(w)
         outer.append(top)
 
@@ -2132,7 +2585,7 @@ class VocalPage(Gtk.Box):
         outer.append(sl)
         outer.set_hexpand(True)
         row.append(outer)
-        t.w = dict(sub=sub, spin=spin, dd=dd, vol=vol, vol_v=vol_v, fx=fx, fx_v=fx_v, mute=mute, of=of,
+        t.w = dict(auto_lb=auto_lb, sub=sub, spin=spin, dd=dd, vol=vol, vol_v=vol_v, fx=fx, fx_v=fx_v, mute=mute, of=of,
                    of_spin=of_spin)
         self._label_values(t)
         self._fill_sub(t)
@@ -2158,7 +2611,8 @@ class VocalPage(Gtk.Box):
                 self.fs = sf.info(paths[0]).samplerate
             except Exception:  # noqa: BLE001
                 self.fs = 48000
-        new = [VTrack(p, self.album_preset) for p in paths]
+        # 0.29: new files start WITHOUT a preset (no DSP) unless a tile was chosen this session
+        new = [VTrack(p, self.album_preset if getattr(self, "_tile_chosen", False) else "raw") for p in paths]
         for p in paths:
             L.log(f"dodano ścieżkę {os.path.basename(p)}", tag="ui")
         self.tracks = sorted(self.tracks + new, key=lambda t: os.path.basename(t.path).lower())
@@ -2182,6 +2636,7 @@ class VocalPage(Gtk.Box):
     def clear(self):
         if self.busy:
             return
+        self.handoff_slot = self.handoff_fp = None
         self.tracks = []
         self.fs = None
         self.backing = None
@@ -2206,7 +2661,7 @@ class VocalPage(Gtk.Box):
         if t.error:
             t.w["sub"].set_text(f"⚠ {tr('analysis_failed')}: {t.error[:70]}")
         elif rendering:
-            t.w["sub"].set_text(tr("rendering"))
+            t.w["sub"].set_text(tr("vp_loading") if t.preset == "raw" else tr("vp_mastering"))
         else:
             off = f" · {num(t.offset_ms, '+.0f')} ms" if abs(t.offset_ms) >= 0.5 else ""
             t.w["sub"].set_text(f"{C.fmt_dur(t.duration)} · {tr('vp_' + t.preset)}{off}")
@@ -2320,12 +2775,13 @@ class VocalPage(Gtk.Box):
         if not btn.get_active():
             return
         self.album_preset = key
+        self._tile_chosen = True
         self._manual_visible()
         self._preset_batch = []
         try:
             for t in self.tracks:
                 if t.preset != key:
-                    t.w["dd"].set_selected(V.PRESET_ORDER.index(key))   # wywoła _on_track_preset
+                    t.w["dd"].set_selected(V.TRACK_ORDER.index(key))   # wywoła _on_track_preset
         finally:
             batch, self._preset_batch = self._preset_batch, None
         if batch:                                          # kafelek = jedna zmiana do cofnięcia
@@ -2344,7 +2800,7 @@ class VocalPage(Gtk.Box):
         _preset_pop_css()
         pop.add_css_class("pma-preset-pop")
         lb = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        for k in V.PRESET_ORDER:
+        for k in V.TRACK_ORDER:
             row = Gtk.Box(spacing=6)
             ic = Gtk.Image.new_from_icon_name("object-select-symbolic") if k == t.preset else Gtk.Image()
             ic.set_pixel_size(12)
@@ -2361,7 +2817,7 @@ class VocalPage(Gtk.Box):
         pop.popup()
 
     def _on_track_preset(self, dd, _p, t):
-        key = V.PRESET_ORDER[dd.get_selected()]
+        key = V.TRACK_ORDER[dd.get_selected()]
         if key == t.preset:
             return
         entry = ("preset", t, (t.preset, t.fx))
@@ -2454,6 +2910,7 @@ class VocalPage(Gtk.Box):
         return [t for t in self._all() if t.dry and not t.error]
 
     def _update(self):
+        self._auto_refresh()
         has_any = bool(self.tracks or self.backing)
         self.stack.set_visible_child_name("main" if has_any else "empty")
         self.bottom.set_visible(has_any)
@@ -2463,6 +2920,9 @@ class VocalPage(Gtk.Box):
         ok = self._ready()
         self.merge_btn.set_sensitive(bool(ok) and not rendering and not self.busy)
         self.merge_bk_btn.set_visible(bool(self.backing))
+        if hasattr(self, "album_btn"):
+            self.album_btn.set_visible(bool(self.backing))
+            self.album_btn.set_sensitive(not self.busy and not getattr(self, "_job", None))
         self.merge_bk_btn.set_sensitive(bool(ok) and not rendering and not self.busy and bool(self.backing and
                                         self.backing.dry and not self.backing.mute))
         has = self.mixer.pipe is not None
@@ -2471,12 +2931,28 @@ class VocalPage(Gtk.Box):
         if getattr(self, "_job", None):                     # SMART w toku – pasek postępu mówi, ile zostało
             self._job_show()
         elif not self.busy:
-            if rendering:
-                self.status.set_text(tr("rendering"))
+            mastering = [t for t in self.tracks if t.dry is None and not t.error and t.preset != "raw"]
+            if mastering:                                   # 0.29: preset chosen -> its DSP runs now, visibly
+                self.status.set_text(tr("vp_mastering_n", n=len(mastering)))
+                if not getattr(self, "_mst_pulse", None):
+                    self.progress.set_visible(True)
+                    self._mst_pulse = GLib.timeout_add(120, self._mst_tick)
+            elif rendering:
+                self.status.set_text(tr("vp_loading"))
             elif ok:
                 self.status.set_text(tr("count_dur", count=count(len(ok), "stem"), dur=C.fmt_dur(max(t.duration for t in ok))))
             else:
                 self.status.set_text("")
+
+    def _mst_tick(self):
+        if getattr(self, "_job", None) or self.busy or not any(
+                t.dry is None and not t.error and t.preset != "raw" for t in self.tracks):
+            self._mst_pulse = None
+            if not getattr(self, "_job", None) and not self.busy:
+                self.progress.set_visible(False)
+            return False
+        self.progress.pulse()
+        return True
 
     def _default_name(self):
         stems = [os.path.splitext(os.path.basename(t.path))[0] for t in self.tracks]
@@ -2579,6 +3055,96 @@ class VocalPage(Gtk.Box):
         d.present(self.win)
         return False
 
+    # ================================================================ VOCALS -> ALBUM (0.29)
+    def _audible(self, o, objs):
+        """Dokładnie jak mikser na żywo (ui/mixer.py): wyciszone nie grają, przy solo grają tylko ścieżki z S."""
+        solo = any(getattr(x, "solo", False) for x in objs)
+        return not o.mute and (not solo or getattr(o, "solo", False))
+
+    def handoff_spec(self):
+        """-> (spec for vocal.merge, fingerprint) of what is heard now (vocals + beat), or (None, reason)."""
+        import hashlib
+        b = self.backing
+        if not (b and b.dry):
+            return None, "ho_no_bk"
+        objs = self._all() + [b]
+        tracks = [t for t in self._ready() if self._audible(t, objs)]
+        if not self._audible(b, objs):
+            return None, "ho_bk_muted"
+        if not tracks:
+            return None, "ho_no_vocals"
+        spec = [dict(dry=t.dry, wet=t.wet, volume_db=t.volume_db, fx=t.fx) for t in tracks]
+        spec.append(dict(dry=b.dry, wet=None, volume_db=b.volume_db, fx=0))
+        sig = []
+        for x in spec:
+            for k in ("dry", "wet"):
+                p = x.get(k)
+                sig.append(f"{p}|{os.path.getmtime(p) if p and os.path.exists(p) else 0}")
+            sig.append(f"{x['volume_db']:.3f}|{x['fx']}")
+        return spec, hashlib.sha1("|".join(sig).encode()).hexdigest()[:16]
+
+    def handoff_album(self):
+        """„Scal z bitem → ALBUM”: to samo co słychać (te same pliki renderu, głośności, offsety, mute/solo, podkład),
+        bez limitera i normalizacji, WAV 32-bit float w katalogu roboczym aplikacji -> jeden utwór w ALBUM.
+        Projekt VOCALS się nie zmienia; mastering nie startuje sam."""
+        if self.busy or getattr(self, "_job", None):
+            self._job_busy_toast()
+            return
+        d = getattr(self, "_auto_dialog", None)
+        if d is not None and d.get_visible():                       # niezaakceptowany SMART AUTO – nie przekazujemy
+            self.win.toast(tr("ho_auto_pending"))
+            return
+        spec, fp = self.handoff_spec()
+        if spec is None:
+            self.win.toast(tr(fp))
+            return
+        from ..engine.common import DATA_ROOT
+        if not getattr(self, "handoff_slot", None):
+            import uuid
+            self.handoff_slot = uuid.uuid4().hex[:10]
+        dd = os.path.join(DATA_ROOT, "vocals-mix")
+        os.makedirs(dd, exist_ok=True)
+        name = os.path.splitext(self._default_name())[0]
+        out = os.path.join(dd, f"{name} – VOCALS mix [{self.handoff_slot}].wav")
+        tmp = out + ".part.wav"
+        self.mixer.pause()
+        self.busy = True
+        self.progress.set_visible(True)
+        self.status.set_text(tr("ho_working"))
+        self._update()
+        fut = self.ex.submit(V.merge, spec, tmp, self.fs, "float", False)
+        pulse = GLib.timeout_add(120, lambda: (self.progress.pulse(), True)[1])
+        fut.add_done_callback(lambda f: GLib.idle_add(self._handoff_done, f, pulse, tmp, out, fp, name))
+
+    def _handoff_done(self, fut, pulse, tmp, out, fp, name):
+        GLib.source_remove(pulse)
+        self.busy = False
+        self.progress.set_visible(False)
+        self._update()
+        try:
+            r = fut.result()
+            os.replace(tmp, out)                                    # gotowy plik pojawia się w całości
+        except Exception as e:  # noqa: BLE001
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            self.win.toast(tr("ho_failed", e=str(e)[:120]))
+            L.log(f"VOCALS -> ALBUM: {e}", "error", tag="merge")
+            return False
+        self.handoff_fp = fp
+        live = [t for t in self.tracks if not t.error]
+        info = dict(kind="vocals", fp=fp, slot=self.handoff_slot, name=name, lufs=round(r["lufs"], 1),
+                    vauto=[sum(1 for t in live if self._auto_applied(t)), len(live)],
+                    tp=round(r["true_peak"], 1), seconds=round(r["seconds"], 1), fs=self.fs)
+        L.log(f"VOCALS -> ALBUM: {os.path.basename(out)} {r['seconds']:.1f} s, {r['lufs']:.1f} LUFS, "
+              f"{r['true_peak']:+.1f} dBTP, 32-bit float, {self.fs} Hz, bez limitera", "ok", tag="merge")
+        self.win.album.receive_mix(out, info)
+        self.status.set_text(tr("ho_done"))
+        self.win.views.set_visible_child_name("album")             # od razu do masteringu
+        self.win.toast(tr("ho_done"))
+        return False
+
     # ================================================================ projekt
     def get_state(self):
         b = self.backing
@@ -2589,16 +3155,18 @@ class VocalPage(Gtk.Box):
                     tracks=[dict(path=t.path, preset=t.preset, volume_db=t.volume_db, fx=t.fx, mute=t.mute,
                                  manual=dict(t.manual) if t.manual else None,
                                  offset_ms=t.offset_ms, ops=[list(op) for op in t.ops], repair=bool(t.repaired),
-                                 smart_off=t.smart_off,
+                                 smart_off=t.smart_off, vol_lock=bool(getattr(t, "vol_lock", False)),
                                  clips=[dict(path=c.path, preset=c.preset, offset_ms=c.offset_ms,
                                              ops=[list(op) for op in c.ops]) for c in t.clips]) for t in self.tracks],
                     backing=dict(path=b.path, volume_db=b.volume_db, mute=b.mute, in_mix=b.in_mix,
-                                 offset_ms=b.offset_ms, ops=[list(op) for op in b.ops]) if b else None)
+                                 offset_ms=b.offset_ms, ops=[list(op) for op in b.ops]) if b else None,
+                    handoff=dict(slot=self.handoff_slot) if getattr(self, "handoff_slot", None) else None)
 
     def set_state(self, d, missing):
         if self.busy:
             return
         self.clear()
+        self.handoff_slot = (d.get("handoff") or {}).get("slot")
         self.manual.update({k: v for k, v in (d.get("manual") or {}).items() if k in V.MANUAL_DEFAULT})
         for k, (sc, _v) in self.manual_w.items():
             sc.set_value(self.manual[k])
@@ -2608,6 +3176,7 @@ class VocalPage(Gtk.Box):
         key = d.get("preset") if d.get("preset") in self.cards else "studio"
         self.cards[key].set_active(True)
         self.album_preset = key
+        self._tile_chosen = False          # opening a project is not a tile click: later new files start without preset
         items = [t for t in d.get("tracks", []) if os.path.exists(t.get("path", ""))]
         missing += [t.get("path", "?") for t in d.get("tracks", []) if not os.path.exists(t.get("path", ""))]
         bk = d.get("backing")
@@ -2628,7 +3197,7 @@ class VocalPage(Gtk.Box):
                 self.fs = 48000
         new = []
         for it in items:
-            t = VTrack(it["path"], it.get("preset") if it.get("preset") in V.PRESET_ORDER else key)
+            t = VTrack(it["path"], it.get("preset") if it.get("preset") in V.TRACK_ORDER else key)
             t.volume_db = float(it.get("volume_db", 0.0))
             t.fx = float(it.get("fx", V.get_preset(t.preset, self.manual).fx_default))
             t.mute = bool(it.get("mute"))
@@ -2638,9 +3207,10 @@ class VocalPage(Gtk.Box):
             t.ops = [list(op) for op in it.get("ops", []) if op and op[0] in ("silence", "paste", "scratch", "trim", "clean")]
             t._restore_repair = bool(it.get("repair"))
             t.smart_off = bool(it.get("smart_off"))
+            t.vol_lock = bool(it.get("vol_lock"))
             for cd in it.get("clips", []):
                 if os.path.exists(cd.get("path", "")):
-                    c = Clip(t, cd["path"], cd.get("preset") if cd.get("preset") in V.PRESET_ORDER else t.preset)
+                    c = Clip(t, cd["path"], cd.get("preset") if cd.get("preset") in V.TRACK_ORDER else t.preset)
                     c.offset_ms = float(cd.get("offset_ms", 0.0))
                     c.ops = [list(op) for op in cd.get("ops", [])]
                     t.clips.append(c)

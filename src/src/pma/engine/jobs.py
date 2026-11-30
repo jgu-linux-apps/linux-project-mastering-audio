@@ -178,7 +178,7 @@ def preview_excerpt(path, master_key, gain_db, ceil, seconds=20.0):
     os.makedirs(PREVIEW_DIR, exist_ok=True)
     pa, pb = (os.path.join(PREVIEW_DIR, f"{key}_{s}.wav") for s in ("a", "b"))
     x, fs = load(path)
-    n = int(seconds * fs)
+    n = int(seconds * fs) if seconds and seconds > 0 else len(x)      # 0.29: seconds=0 -> the whole song
     start = 0
     if len(x) > n:
         st = dsp.short_term(x, fs, 0.5)                    # okna 3 s co 0,5 s

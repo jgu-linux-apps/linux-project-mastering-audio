@@ -38,6 +38,7 @@ class ATrack:
         self.fixed = None            # poprawiona kopia z Mastering Doctor (cache) – oryginał nietknięty
         self.recipe = None
         self.dr_icon = None
+        self.source = None           # 0.29: dict(kind="vocals", fp, slot, name…) – miks przekazany z VOCALS
 
 
 class AlbumPage(Gtk.Box):
@@ -136,8 +137,42 @@ class AlbumPage(Gtk.Box):
         ghost.add_css_class("flat")
         mg.set_header_suffix(ghost)
         self.master_row.connect("notify::selected", lambda *_: self._refresh_rows())
+        # 0.29 SMART AUTO (jeden utwór = pełny miks): tryb + przycisk; MANUAL = dotychczasowa praca
+        self.auto_mode = "manual"
+        self.auto_mode_row = Adw.ActionRow(title=tr("auto_mode_title"), subtitle=tr("auto_mode_album_sub"))
+        modes = Gtk.Box(valign=Gtk.Align.CENTER)
+        modes.add_css_class("linked")
+        self.auto_btns, first = {}, None
+        for key, lab, tip in (("manual", "auto_mode_manual", "auto_mode_manual_tip"),
+                              ("auto", "auto_mode_auto", "auto_mode_album_tip"),
+                              ("assisted", "auto_mode_assisted", "auto_mode_assisted_tip")):
+            b = Gtk.ToggleButton(label=tr(lab), tooltip_text=tr(tip), active=(key == "manual"), group=first)
+            first = first or b
+            b.connect("toggled", lambda b, key=key: b.get_active() and self.set_auto_mode(key))
+            self.auto_btns[key] = b
+            modes.append(b)
+        self.auto_mode_row.add_suffix(modes)
+        self.auto_run_row = Adw.ActionRow(title=tr("auto_run"), subtitle=tr("auto_s_ready"), visible=False)
+        rb = Gtk.Box(spacing=6)
+        rb.append(Gtk.Image(icon_name="media-playback-start-symbolic"))
+        rb.append(Gtk.Label(label=tr("auto_run_short")))
+        self.auto_run_btn = Gtk.Button(child=rb, valign=Gtk.Align.CENTER, tooltip_text=tr("auto_run_album_tip"))
+        self.auto_run_btn.add_css_class("suggested-action")
+        self.auto_run_btn.connect("clicked", lambda *_: self.smart_auto())
+        self.auto_cancel_btn = Gtk.Button(label=tr("cancel"), valign=Gtk.Align.CENTER, visible=False)
+        self.auto_cancel_btn.connect("clicked", lambda *_: self.smart_auto_cancel())
+        self.auto_scope = Gtk.DropDown.new_from_strings([tr("auto_scope_album"), tr("auto_scope_one")])
+        self.auto_scope.set_valign(Gtk.Align.CENTER)
+        self.auto_scope.set_tooltip_text(tr("auto_scope_tip"))
+        self.auto_scope.connect("notify::selected", lambda *_: self._auto_refresh())
+        self.auto_run_row.add_suffix(self.auto_scope)
+        self.auto_run_row.add_suffix(self.auto_cancel_btn)
+        self.auto_run_row.add_suffix(self.auto_run_btn)
+        mg.add(self.auto_mode_row)
+        mg.add(self.auto_run_row)
         mg.add(self.master_row)
         self.pv_track_row = Adw.ComboRow(title=tr("pv_track"), subtitle=tr("pv_sub"))
+        self.pv_track_row.connect("notify::selected", lambda *_: (self._pv_auto(), self._auto_refresh()))
         mg.add(self.pv_track_row)
         pv = Adw.ActionRow(title=tr("pv_play"))
         self.pv_btn = Gtk.Button(icon_name="media-playback-start-symbolic", valign=Gtk.Align.CENTER,
@@ -798,6 +833,540 @@ class AlbumPage(Gtk.Box):
             fut.add_done_callback(lambda f, t=t: GLib.idle_add(self._analyzed, t, f))
         self._update()
 
+    # ================================================================ SMART AUTO (0.29) – jeden pełny miks
+    def set_auto_mode(self, mode):
+        self.auto_mode = mode
+        if not self.auto_btns[mode].get_active():
+            self.auto_btns[mode].set_active(True)
+        self.auto_run_row.set_visible(mode in ("auto", "assisted"))
+        self.auto_run_row.set_title(tr("asp_run_title") if mode == "assisted" else tr("auto_run"))
+        self._auto_refresh()
+
+    def _auto_track(self):
+        tracks = self._pv_tracks()
+        if not tracks:
+            return None
+        i = self.pv_track_row.get_selected()
+        return tracks[i] if 0 <= i < len(tracks) else tracks[0]
+
+    def _auto_album_mode(self):
+        return len(self._pv_tracks()) > 1 and self.auto_scope.get_selected() == 0
+
+    def _auto_refresh(self):
+        t = self._auto_track() if hasattr(self, "pv_track_row") else None
+        if getattr(self, "_auto_running", False):
+            return
+        if hasattr(self, "auto_scope"):
+            self.auto_scope.set_visible(len(self._pv_tracks()) > 1)
+        if t is not None and self._auto_album_mode():
+            n = len(self._pv_tracks())
+            done = getattr(self, "_auto_album_sig", None)
+            if done and all(getattr(x, "auto_sig", None) == x.recipe for x in done if x in self.tracks) and \
+                    any(getattr(x, "auto_sig", None) for x in done):
+                txt = "✓ " + tr("auto_al_applied", n=sum(1 for x in done if x.auto_sig), total=n)
+            else:
+                txt = tr("auto_al_ready", n=n)
+            self.auto_run_row.set_subtitle(C.esc(txt))
+            self.auto_run_btn.set_sensitive(not self.busy)
+            return
+        if t is None:
+            txt = tr("auto_a_need_track")
+        elif getattr(t, "auto_sig", None) and t.recipe == t.auto_sig:
+            txt = "✓ " + tr("auto_a_applied", name=os.path.basename(t.path))
+        elif (t.source or {}).get("vauto", [0])[0]:
+            txt = tr("auto_a_ready", name=os.path.basename(t.path)) + " · " + tr("ho_vauto", n=t.source["vauto"][0],
+                                                                                  total=t.source["vauto"][1])
+        else:
+            txt = tr("auto_a_ready", name=os.path.basename(t.path))
+            if len(self._pv_tracks()) > 1:
+                txt += " · " + tr("auto_a_one")
+        self.auto_run_row.set_subtitle(C.esc(txt))
+        self.auto_run_btn.set_sensitive(t is not None and not self.busy)
+
+    def smart_auto(self):
+        """SMART AUTO dla utworu wybranego w „Próbce” (jeden utwór = pełny miks): Doctor + referencja (jeśli Twoja)
+        + sprawdzenie celu głośności -> jeden plan, wspólny budżet EQ, weryfikacja, raport. Nic nie zmienia się
+        przed „Akceptuj”; eksport startujesz sam."""
+        from ..engine.intel.auto import mix as AM
+        if self._auto_album_mode():
+            return self.smart_auto_album()
+        t = self._auto_track()
+        if t is None or self.busy or getattr(self, "_auto_running", False):
+            return
+        if t.info is None:
+            self.win.toast(tr("auto_a_wait"))
+            return
+        self.ab.stop()
+        self._auto_running = True
+        self._auto_gen = getattr(self, "_auto_gen", 0) + 1
+        gen = self._auto_gen
+        meta = dict(artist=self.artist_row.get_text(), album=self.album_row.get_text(), cover=self.cover)
+        f = self.ex.submit(AM.run_track, t.path, self._master(), self._target(),
+                           self._manual() if self._target() == "manual" else None, self._mode(), self.ref_path,
+                           [k for k, c in self.fmt.items() if c.get_active()],
+                           "cd" if self.wavq_row.get_selected() == 0 else "hires", meta,
+                           self.one_file_row.get_active(), self.gap_row.get_value(), self.xfade_row.get_value(),
+                           self._ab_codec(), os.path.basename(t.path), (t.source or {}).get("kind", "import"))
+        self._auto_fut = f
+        self.auto_run_btn.set_sensitive(False)
+        self.auto_cancel_btn.set_visible(True)
+        self.auto_run_row.set_subtitle(tr("auto_s_working"))
+        self.progress.set_visible(True)
+        self.status.set_text(tr("auto_a_job", name=os.path.basename(t.path)))
+        pulse = GLib.timeout_add(150, lambda: (self.progress.pulse(), True)[1])
+        f.add_done_callback(lambda fu: GLib.idle_add(self._auto_done, gen, t, fu, pulse))
+
+    def smart_auto_cancel(self):
+        self._auto_gen = getattr(self, "_auto_gen", 0) + 1
+        st = getattr(self, "_auto_album_state", None)
+        if st and self._auto_running:
+            self._auto_album_drop(list(st["res"].values()))
+        f = getattr(self, "_auto_fut", None)
+        if f is not None:
+            f.cancel()
+        self._auto_end()
+        self.auto_run_row.set_subtitle(tr("auto_s_cancelled"))
+        self.win.toast(tr("auto_s_cancelled"))
+
+    def _auto_end(self):
+        self._auto_running = False
+        self.auto_cancel_btn.set_visible(False)
+        self.auto_run_btn.set_sensitive(True)
+        if getattr(self, "_auto_pulse", None):
+            GLib.source_remove(self._auto_pulse)
+            self._auto_pulse = None
+        self.progress.set_visible(False)
+        self.status.set_text("")
+        self._update()
+
+    def _auto_done(self, gen, t, fu, pulse):
+        GLib.source_remove(pulse)
+        if gen != getattr(self, "_auto_gen", 0):
+            return False                                    # anulowany – wynik odrzucony
+        self._auto_end()
+        from ..engine import report as RP
+        from .smart_report import SmartReport
+        try:
+            r = fu.result()
+        except Exception as e:  # noqa: BLE001
+            r = dict(error=f"{type(e).__name__}: {e}", name=os.path.basename(t.path), path=t.path)
+            L.log(f"SMART AUTO album: {e}", "error", tag="album")
+        r["had_fix"] = bool(t.recipe)
+        if self.auto_mode == "assisted":                     # SMART ASSISTED: show the plan first, nothing applied
+            self._auto_album_state = dict(scans={}, res={t: r}, i=0, phase="done", tracks=[t], args=self._auto_args(),
+                                          t0=GLib.get_monotonic_time(), char={})
+            return self._assist_album(gen)
+        rep = RP.mix_auto(os.path.basename(t.path), r, tr)
+        rep.setdefault("charts", {})["target"] = self._chart_target()
+        if self.ref_path and rep.get("charts"):
+            rep["charts"]["ref"] = self.ref_path
+        prev = r.get("after")
+
+        def drop():
+            if prev and not any(x.fixed == prev for x in self.tracks):
+                try:
+                    os.remove(prev)
+                except OSError:
+                    pass
+
+        def accept(_i):
+            from ..engine import doctor as D
+            rec = r.get("recipe") or {}
+            if t not in self.tracks or not rec:
+                return False
+            old = (t.fixed, t.recipe)
+            fut = self.ex.submit(D.fix_path, t.path, rec, [])
+
+            def applied(f):
+                try:
+                    out = f.result()[0]
+                except Exception as e:  # noqa: BLE001
+                    self.win.toast(str(e)[:120])
+                    return False
+                if t in self.tracks:
+                    t.fixed, t.recipe = out, rec
+                    t.auto_sig = rec
+                    self._auto_hist_push((t, old, (out, rec)))
+                    self._refresh_rows()
+                    self._doctor_reanalyze(t)
+                    drop()
+                    self.win.toast(tr("auto_a_accepted"))
+                    self._auto_refresh()
+                return False
+            fut.add_done_callback(lambda f: GLib.idle_add(applied, f))
+            return False
+
+        def reject(_i):
+            drop()
+            self.auto_run_row.set_subtitle(tr("auto_s_rejected"))
+            self.win.toast(tr("auto_rejected"))
+            return False
+        ok = bool(r.get("recipe")) and r.get("after")
+        d = SmartReport(self.win, [rep], on_accept=accept if ok else None, on_reject=reject if ok else None,
+                        accept_label=tr("auto_accept"), reject_label=tr("auto_reject"))
+        if not ok:
+            d.connect("close-request", lambda *_: (drop(), False)[1])
+            self.auto_run_row.set_subtitle(tr("auto_s_done"))
+        else:
+            self.auto_run_row.set_subtitle(tr("auto_s_result"))
+        self._auto_dialog = d
+        d.present()
+        return False
+
+    # ---------------------------------------------------------------- SMART AUTO – cały album (etap 5)
+    def _auto_args(self):
+        meta = dict(artist=self.artist_row.get_text(), album=self.album_row.get_text(), cover=self.cover)
+        return (self._master(), self._target(), self._manual() if self._target() == "manual" else None, self._mode(),
+                self.ref_path, [k for k, c in self.fmt.items() if c.get_active()],
+                "cd" if self.wavq_row.get_selected() == 0 else "hires", meta, self.one_file_row.get_active(),
+                self.gap_row.get_value(), self.xfade_row.get_value(), self._ab_codec())
+
+    def smart_auto_album(self):
+        """Cały album jednym przebiegiem, w kolejności z listy. Pamięć: zawsze JEDEN utwór naraz w puli
+        (przejście 1: analiza wszystkich -> wspólny charakter albumu; przejście 2: SMART AUTO utworu po utworze).
+        Nic nie zmienia się przed „Akceptuj” (cały album = jeden krok Ctrl+Z); Anuluj odrzuca cały przebieg."""
+        from ..engine.intel.auto import mix as AM
+        tracks = list(self.tracks)                         # kolejność użytkownika
+        if self.busy or getattr(self, "_auto_running", False) or not tracks:
+            return
+        if any(t.info is None for t in tracks):
+            self.win.toast(tr("auto_a_wait"))
+            return
+        self.ab.stop()
+        self._auto_running = True
+        self._auto_gen = getattr(self, "_auto_gen", 0) + 1
+        gen = self._auto_gen
+        args = self._auto_args()
+        st = dict(scans={}, res={}, i=0, phase="scan", tracks=tracks, args=args, t0=GLib.get_monotonic_time())
+        self._auto_album_state = st
+        self.auto_run_btn.set_sensitive(False)
+        self.auto_cancel_btn.set_visible(True)
+        self.progress.set_visible(True)
+        self._auto_album_next(gen)
+
+    def _auto_album_next(self, gen):
+        from ..engine.intel.auto import mix as AM
+        st = self._auto_album_state
+        if gen != getattr(self, "_auto_gen", 0):
+            return False
+        tracks = st["tracks"]
+        n = len(tracks)
+        if st["phase"] == "scan" and st["i"] >= n:
+            if self.ref_path and "ref_keys" not in st:             # the user's reference = the only real evidence
+                f = self.ex.submit(AM.ref_tone_keys, self.ref_path)  # of an intended album sound
+
+                def got_ref(fu):
+                    if gen != getattr(self, "_auto_gen", 0):
+                        return False
+                    try:
+                        st["ref_keys"] = set(fu.result())
+                    except Exception as e:  # noqa: BLE001
+                        st["ref_keys"] = None
+                        L.log(f"SMART AUTO album: reference: {e}", "error", tag="album")
+                    self._auto_album_next(gen)
+                    return False
+                f.add_done_callback(lambda fu: GLib.idle_add(got_ref, fu))
+                return False
+            st["char"] = AM.album_character([st["scans"].get(t) for t in tracks if not (st["scans"].get(t) or {}).get("error")],
+                                            st.get("ref_keys"))
+            st["phase"], st["i"] = "run", 0
+        if st["phase"] == "run" and st["i"] >= n:
+            return self._auto_album_done(gen)
+        t = tracks[st["i"]]
+        step = st["i"] + (0 if st["phase"] == "scan" else n)
+        self.progress.set_fraction(step / (2 * n))
+        self.status.set_text(tr("auto_al_job_" + st["phase"], d=st["i"] + 1, n=n, name=os.path.basename(t.path)))
+        self.auto_run_row.set_subtitle(C.esc(tr("auto_al_job_" + st["phase"], d=st["i"] + 1, n=n,
+                                                name=os.path.basename(t.path))))
+        if t not in self.tracks or (st["phase"] == "run" and (st["scans"].get(t) or {}).get("error")):
+            if st["phase"] == "run":
+                st["res"][t] = dict(error=(st["scans"].get(t) or {}).get("error", "removed"), name=os.path.basename(t.path),
+                                    path=t.path)
+            st["i"] += 1
+            GLib.idle_add(self._auto_album_next, gen)
+            return False
+        a = st["args"]
+        if st["phase"] == "scan":
+            f = self.ex.submit(AM.album_scan, t.path, a[0])
+        else:
+            f = self.ex.submit(AM.run_track, t.path, *a, os.path.basename(t.path), (t.source or {}).get("kind", "import"),
+                               AM.album_keep(st.get("char")))
+        self._auto_fut = f
+
+        def got(fu):
+            if gen != getattr(self, "_auto_gen", 0):
+                return False
+            try:
+                r = fu.result()
+            except Exception as e:  # noqa: BLE001  – one bad song never stops the album
+                r = dict(error=f"{type(e).__name__}: {e}"[:300], name=os.path.basename(t.path), path=t.path)
+                L.log(f"SMART AUTO album: {os.path.basename(t.path)}: {e}", "error", tag="album")
+            (st["scans"] if st["phase"] == "scan" else st["res"])[t] = r
+            st["i"] += 1
+            self._auto_album_next(gen)
+            return False
+        f.add_done_callback(lambda fu: GLib.idle_add(got, fu))
+        return False
+
+    def _auto_album_drop(self, results):
+        for r in results:
+            p_ = r.get("after")
+            if p_ and not any(x.fixed == p_ for x in self.tracks):
+                try:
+                    os.remove(p_)
+                except OSError:
+                    pass
+
+    def _auto_album_done(self, gen):
+        from ..engine import report as RP
+        from .smart_report import SmartReport
+        st = self._auto_album_state
+        self._auto_end()
+        if self.auto_mode == "assisted" and not st.get("executed"):
+            return self._assist_album(gen)
+        tracks = st["tracks"]
+        st["seconds"] = round((GLib.get_monotonic_time() - st["t0"]) / 1e6, 1)
+        reps, rows = [], []
+        for t in tracks:
+            r = st["res"].get(t) or dict(error="?", name=os.path.basename(t.path), path=t.path)
+            r["had_fix"] = bool(t.recipe)
+            rp = RP.mix_auto(os.path.basename(t.path), r, tr)
+            if self.ref_path and rp.get("charts"):
+                rp["charts"]["ref"] = self.ref_path
+            reps.append(rp)
+            ck = (r.get("verify") or {}).get("checks") or r.get("checks") or {}
+            rows.append(dict(name=os.path.basename(t.path), before=ck.get("before"), after=ck.get("after"),
+                             changed=bool(r.get("after")), error=r.get("error"), status=(r.get("verify") or {}).get("status")))
+        from ..engine.intel.auto import mix as AM
+        cons = AM.album_consistency(rows)
+        summ = RP.album_auto_summary(rows, cons, st.get("char") or {}, bool(self.ref_path), st["seconds"], tr)
+        plan = {t: st["res"][t] for t in tracks if t in st["res"] and st["res"][t].get("after") and st["res"][t].get("recipe")}
+        results = list(st["res"].values())
+
+        def accept(_i):
+            from ..engine import doctor as D
+            todo = [(t, r) for t, r in plan.items() if t in self.tracks]
+            if not todo:
+                return False
+            entries, left = [], [len(todo)]
+
+            def applied(t, r, f):
+                try:
+                    out = f.result()[0]
+                    entries.append((t, (t.fixed, t.recipe), (out, r["recipe"])))
+                except Exception as e:  # noqa: BLE001
+                    L.log(f"SMART AUTO album accept {os.path.basename(t.path)}: {e}", "error", tag="album")
+                left[0] -= 1
+                if not left[0]:
+                    for t_, _old, new in entries:                        # all songs at once = one transaction
+                        t_.fixed, t_.recipe = new
+                        t_.auto_sig = new[1]
+                    self._auto_album_sig = [t_ for t_, _o, _n in entries]
+                    self._auto_hist_push(("album", tuple(entries)))
+                    for t_, _o, _n in entries:
+                        self._doctor_reanalyze(t_)
+                    self.win.toast(tr("auto_al_accepted", n=len(entries)))
+                    self._refresh_rows()
+                    self._auto_refresh()
+                return False
+            for t, r in todo:                                          # copies already in the Doctor cache -> instant
+                fut = self.ex.submit(D.fix_path, t.path, r["recipe"], [])
+                fut.add_done_callback(lambda f, t=t, r=r: GLib.idle_add(applied, t, r, f))
+            return False
+
+        def reject(_i):
+            self._auto_album_drop(results)
+            self.auto_run_row.set_subtitle(tr("auto_s_rejected"))
+            self.win.toast(tr("auto_rejected"))
+            return False
+        ok = bool(plan)
+        d = SmartReport(self.win, [summ] + reps, on_accept=accept if ok else None, on_reject=reject if ok else None,
+                        accept_label=tr("auto_al_accept"), reject_label=tr("auto_reject"))
+        if not ok:
+            d.connect("close-request", lambda *_: (self._auto_album_drop(results), False)[1])
+        self.auto_run_row.set_subtitle(tr("auto_s_result") if ok else tr("auto_s_done"))
+        self._auto_dialog = d
+        d.present()
+        return False
+
+    # ---------------------------------------------------------------- SMART ASSISTED (etap 6)
+    def _assist_album(self, gen):
+        """Plan per song and per operation (Doctor / Reference / loudness), nothing applied yet."""
+        from ..engine import report as RP
+        from .assisted_plan import AssistedPlan
+        st = self._auto_album_state
+        groups = []
+        for t in st["tracks"]:
+            r = st["res"].get(t) or {}
+            name = os.path.basename(t.path)
+            items = []
+            if r.get("error"):
+                items.append(dict(id=f"e:{name}", info=True, text=tr("auto_al_err")))
+            else:
+                v = (r.get("verify") or {}).get("status")
+                ok_ = v == "verified"
+                for p in r.get("pieces") or []:
+                    who = tr("auto_by_ref") if p["step"] == "refmatch" else tr("auto_by_doctor")
+                    o = dict(action=p["action"], zone=p["zone"], amount=p["amount"])
+                    dep_note = tr("asp_dep_doctor_zone") if p["step"] == "doctor_fix" and p["action"] == "eq" and any(
+                        x["reason"] == "auto_ref_same_zone" and x["zone"] == p["zone"] for x in r["summary"]["operations"]) else None
+                    items.append(dict(id=f"o:{name}:{p['op']}", text=f"{who}: {RP._op_text(o, tr)}",
+                                      why=tr("asp_op_why_" + ("ref" if p["step"] == "refmatch" else "doc")), safe=ok_,
+                                      risk=dep_note or (None if ok_ else tr("asp_risk_verify"))))
+                for x in r["summary"]["operations"]:
+                    if x["status"] == "skipped":
+                        who = tr("auto_by_ref") if x["step"] == "refmatch" else tr("auto_by_doctor")
+                        items.append(dict(id=f"s:{name}:{len(items)}", info=True,
+                                          text=f"{who}: {RP._op_text(x, tr)} – {RP.auto_reason(x['reason'], tr)}"))
+                lo = r.get("loud") or {}
+                if lo:
+                    items.append(dict(id=f"l:{name}", info=True, text=tr("auto_loud", t=lo["target"], g=f"{lo['gain']:+.1f}", c=lo["ceiling"])))
+                if not r.get("pieces"):
+                    items.append(dict(id=f"n:{name}", info=True, text=tr("asp_song_nothing")))
+                rec = tr("asp_rec_listen") if r.get("pieces") and not ok_ else (tr("asp_rec_ok") if r.get("pieces") else tr("asp_rec_none"))
+                items.append(dict(id=f"r:{name}", info=True, text=rec))
+            groups.append(dict(title=name, subtitle="", items=items))
+        if st.get("char"):
+            g = []
+            for k, v in st["char"].items():
+                g.append(dict(id=f"ch:{k}", info=True, text=tr({"character": "auto_al_character", "problem": "auto_al_problem",
+                                                                  "uncertain": "auto_al_uncertain"}[v["kind"]], z=tr("drk_" + k))))
+            groups.insert(0, dict(title=tr("asp_album_level"), subtitle="", items=g))
+
+        def run(sel):
+            self._assist_album_execute(gen, sel)
+
+        def reject():
+            self._auto_album_drop(list(st["res"].values()))
+            self.auto_run_row.set_subtitle(tr("asp_s_rejected"))
+            self.win.toast(tr("asp_rejected"))
+        d = AssistedPlan(self.win, tr("asp_title_album"), tr("asp_intro"), groups, run, reject)
+        self._assist_dialog = d
+        self.auto_run_row.set_subtitle(tr("asp_s_plan"))
+        d.present()
+        return False
+
+    def _assist_album_execute(self, gen, sel):
+        """Render ONLY the approved operations of each song (one song at a time), verify, then the usual report."""
+        from ..engine.intel.auto import mix as AM
+        st = self._auto_album_state
+        todo = []
+        for t in st["tracks"]:
+            r = st["res"].get(t) or {}
+            if r.get("error") or not r.get("pieces"):
+                continue
+            name = os.path.basename(t.path)
+            chosen = [p for p in r["pieces"] if sel.get(f"o:{name}:{p['op']}")]
+            r["decided"] = [p["op"] for p in chosen]
+            if len(chosen) == len(r["pieces"]):
+                continue                                         # the verified full plan – nothing to render again
+            if r.get("after") and not any(x.fixed == r["after"] for x in self.tracks):
+                try:
+                    os.remove(r["after"])
+                except OSError:
+                    pass
+            r.update(after=None, recipe={})
+            if chosen:
+                todo.append((t, r, AM.join_pieces(chosen)))
+        st["executed"] = True
+        self._auto_running = True
+        self.auto_cancel_btn.set_visible(True)
+        self.progress.set_visible(True)
+
+        def nxt(i):
+            if gen != getattr(self, "_auto_gen", 0):
+                return False
+            if i >= len(todo):
+                self._auto_running = False
+                return self._auto_album_done(gen)
+            t, r, rec = todo[i]
+            self.status.set_text(tr("asp_job", d=i + 1, n=len(todo)))
+            self.progress.set_fraction(i / max(1, len(todo)))
+            f = self.ex.submit(AM.render_choice, t.path, rec, os.path.basename(t.path))
+
+            def got(fu):
+                if gen != getattr(self, "_auto_gen", 0):
+                    return False
+                try:
+                    v = fu.result()
+                    r.update(after=v["after"], recipe=v["recipe"], lufs_after=v.get("lufs_after"))
+                    r["verify"] = dict(v["verify"], checks=(v["verify"].get("checks") or (r.get("verify") or {}).get("checks")))
+                except Exception as e:  # noqa: BLE001
+                    r.update(error=str(e)[:200], after=None, recipe={})
+                return nxt(i + 1)
+            f.add_done_callback(lambda fu: GLib.idle_add(got, fu))
+            return False
+        nxt(0)
+
+    # Ctrl+Z / Ctrl+Y w ALBUM: tylko przebiegi SMART AUTO (cała transakcja jednego utworu naraz)
+    def _auto_hist_push(self, entry):
+        self._auto_undo = getattr(self, "_auto_undo", [])
+        self._auto_undo.append(entry)
+        self._auto_redo = []
+
+    def history(self, act):
+        """-> True when something was undone/redone."""
+        src = getattr(self, "_auto_undo" if act == "undo" else "_auto_redo", [])
+        dst_name = "_auto_redo" if act == "undo" else "_auto_undo"
+        while src:
+            e = src.pop()
+            group = e[1] if e[0] == "album" else (e,)
+            live = [(t, a, b) for t, a, b in group if t in self.tracks]
+            if not live:
+                continue
+            for t, a, b in live:
+                t.fixed, t.recipe = (a if act == "undo" else b)
+            setattr(self, dst_name, getattr(self, dst_name, []) + [e])
+            for t, _a, _b in live:
+                self._doctor_reanalyze(t)
+            self.win.toast(tr("auto_a_undone" if act == "undo" else "auto_a_redone"))
+            self._auto_refresh()
+            return True
+        self.win.toast(tr("tl_nothing_" + act))
+        return False
+
+    # ================================================================ VOCALS -> ALBUM (0.29)
+    def receive_mix(self, path, info):
+        """Miks przekazany z VOCALS: jeden utwór. Ponowne przekazanie tego samego projektu (ten sam „slot”) podmienia
+        utwór w miejscu – bez duplikatów; korekty Doctora / SMART dla starej wersji nie przechodzą na nową."""
+        if self.busy:
+            return
+        old = next((t for t in self.tracks if t.source and t.source.get("slot") == info.get("slot")), None)
+        if old is not None:
+            self.ab.stop()
+            i = self.tracks.index(old)
+            nt = ATrack(path)
+            nt.source = dict(info)
+            self.tracks[i] = nt
+            self.results = None
+            self._rebuild()
+            fut = self.ex.submit(N.analyze, path)
+            fut.add_done_callback(lambda f, t=nt: GLib.idle_add(self._analyzed, t, f))
+            self._update()
+        else:
+            self.add_files([path])
+            for t in self.tracks:
+                if t.path == path:
+                    t.source = dict(info)
+        self._refresh_rows()
+
+    def _source_note(self, t):
+        if not t.source or t.source.get("kind") != "vocals":
+            return ""
+        cur = None
+        v = getattr(self.win, "vocal", None)
+        if v is not None and getattr(v, "handoff_slot", None) == t.source.get("slot"):
+            spec, cur = v.handoff_spec()
+            if spec is None:
+                cur = None
+        if cur and cur != t.source.get("fp"):
+            return "⚠ " + tr("ho_stale")
+        va = t.source.get("vauto") or [0, 0]
+        return tr("ho_source") + (" · " + tr("ho_vauto", n=va[0], total=va[1]) if va[0] else "")
+
+    def source_stale(self, t):
+        return self._source_note(t).startswith("⚠")
+
     def remove(self, t):
         if not self.busy:
             self.tracks.remove(t)
@@ -826,6 +1395,7 @@ class AlbumPage(Gtk.Box):
             if getattr(self, "ab_chart_btn", None) is not None:
                 self.ab_chart_btn.set_active(False)          # project closed -> charts + their timer released
             self.tracks = []
+            self._auto_undo, self._auto_redo = [], []
             self.results = None
             self.ab.stop()
             self.ab_group.set_visible(False)
@@ -859,6 +1429,8 @@ class AlbumPage(Gtk.Box):
             t.info = fut.result()
         except Exception as e:  # noqa: BLE001
             t.info = N.NormInfo(t.path, error=str(e))
+        if t not in self.tracks:            # late result of a song from before "open project" – ignore it, do not take
+            return False                    # the new song's pending Doctor / SMART AUTO recipe (0.29 fix)
         rec = getattr(self, "_doctor_pending", {}).pop(t.path, None)
         if rec and not t.fixed and not t.info.error:          # projekt: odtwórz poprawki Doctora (z cache)
             from ..engine import doctor as D
@@ -950,6 +1522,8 @@ class AlbumPage(Gtk.Box):
             L.log(f"smart album: {e}", "error", tag="album")
         self._refresh_rows()
         self._smart_progress()
+        if not self._sa_pending:
+            self._pv_auto()                 # styl Smart: próbka czekała na plan
         return False
 
     def _smart_base(self):
@@ -998,6 +1572,11 @@ class AlbumPage(Gtk.Box):
                 if self._master() == "smart":
                     s += "\n" + ("Smart: " + C.esc(self._smart_note(sp[0][i.path][1])) if sp and i.path in sp[0]
                                  else tr("sa_row_wait"))
+                src = self._source_note(t)
+                if src:
+                    s += "\n" + src
+                if getattr(t, "auto_sig", None) and t.recipe == t.auto_sig:
+                    s += "\n✓ " + tr("auto_a_applied_row")
                 t.row.set_subtitle(s)
         ceil = N.ceiling(self._target(), self._manual())
         self.target_row.set_subtitle(tr("tdesc_" + self._target()) + " · " +
@@ -1189,6 +1768,7 @@ class AlbumPage(Gtk.Box):
                 res = jobs.normalize_album(self.ex, infos, target, mode, out_dir, formats, wavq, cover, meta, prog,
                                            master_key=mk, manual=manual)
                 text = jobs.report_text(res, tr, target, mode, mkey, manual)
+                self._post_sa = (sp[2], sp[0], sp[1]) if sp else None
                 if sp:
                     text += "\n" + AS.report(res, sp[2], sp[0], sp[1], tr)
                 text += "\n\n" + self._doctor_export_check(infos)
@@ -1203,6 +1783,7 @@ class AlbumPage(Gtk.Box):
                 GLib.idle_add(self.status.set_text, tr("qc_post_busy"))
                 post = self._post_check(res, target, manual, wavq, meta, cover, img)
                 self._post_found = post
+                self._post_args = (res, target, manual, wavq, meta, cover, img)
                 from ..engine import export_qc as Q
                 text += "\n\n" + "\n".join(Q.report_lines(pre, tr, "qc_pre_head"))
                 text += "\n\n" + "\n".join(Q.report_lines(post, tr, "qc_post_head"))
@@ -1222,9 +1803,43 @@ class AlbumPage(Gtk.Box):
         if post is None:
             return
         rp = RP.export_check(post, tr, "post")
+        reps = [rp]
+        args = getattr(self, "_post_args", None)
+        if args:
+            src = {t.info.path: t.info.path for t in self.tracks if t.info}
+            sa = getattr(self, "_post_sa", None)
+            if sa:                                        # plain Smart Album: its decisions + tone spread Before/After
+                try:
+                    reps.append(RP.album_smart(args[0], sa[0], sa[1], sa[2], tr))
+                except Exception as e:  # noqa: BLE001
+                    L.log(f"smart album report: {e}", "error", tag="album")
+            reps += RP.export_tracks(args[0], post, tr, src)
+            for x, r_ in zip(args[0], reps[-len(args[0]):]):
+                if r_.get("listen"):
+                    r_["listen"].update(a_lufs=getattr(x["info"], "lufs", None), b_lufs=x["stats"].get("lufs"))
         d = (self.win.asst_done.get("export") or {}).get("out") or out_dir
-        SmartReport(self.win, [rp], on_accept=(lambda _i: C.open_folder(self.win, d)) if d else None,
-                    accept_label=tr("rp_open_folder")).present()
+
+        def recheck(_i):                                  # 0.29 stage 7: check the files again (nothing re-exported)
+            if not args or self.busy:
+                return True
+            self.status.set_text(tr("qc_post_busy"))
+
+            def work():
+                try:
+                    found = self._post_check(*args)
+                except Exception as e:  # noqa: BLE001
+                    found = [dict(key="post_undecodable", sev="warn", track=str(e)[:120], args={}, fix=None)]
+                self._post_found = found
+                def show():
+                    self.status.set_text("")
+                    self.smart_export_report(d)
+                    return False
+                GLib.idle_add(show)
+            threading.Thread(target=work, daemon=True).start()
+            return False
+        SmartReport(self.win, reps, on_accept=(lambda _i: C.open_folder(self.win, d)) if d else None,
+                    accept_label=tr("rp_open_folder"), on_reject=recheck if args else None,
+                    reject_label=tr("rp_recheck")).present()
 
     def _post_check(self, res, target, manual, wavq, meta, cover, img):
         """Smart Export Check (po): każdy wygenerowany plik sprawdzony w puli procesów (wątek roboczy)."""
@@ -1525,6 +2140,7 @@ class AlbumPage(Gtk.Box):
             self.ab.stop()
             self._ab_sync()
             self._ab_set_stale(True)
+            self._pv_auto()
         elif self._ab_stale and self.results and self.results_key == cur:
             self._ab_fill()
 
@@ -1538,8 +2154,32 @@ class AlbumPage(Gtk.Box):
         if names:
             self.pv_track_row.set_selected(min(sel, len(names) - 1) if sel != Gtk.INVALID_LIST_POSITION else 0)
         self.pv_btn.set_sensitive(bool(names) and not self.busy)
+        self._pv_auto()
+        self._auto_refresh()
 
-    def preview(self):
+    def _pv_auto(self):
+        """Odsłuch A/B na dole zawsze gotowy: po wczytaniu utworu, zmianie utworu w „Próbce” albo ustawień
+        próbka liczy się sama (bez odtwarzania). Wyniki eksportu mają pierwszeństwo – wtedy nic nie liczymy."""
+        if getattr(self, "_pv_auto_id", None):
+            GLib.source_remove(self._pv_auto_id)
+        self._pv_auto_id = GLib.timeout_add(600, self._pv_auto_run)
+
+    def _pv_auto_run(self):
+        self._pv_auto_id = None
+        if self.busy or not self._pv_tracks() or not hasattr(self, "ab_group"):
+            return False
+        if self.results and self.results_key == self._key():          # odsłuch po eksporcie już jest
+            return False
+        want = (self.pv_track_row.get_selected(), self._key())
+        if self.ab_group.get_visible() and not getattr(self, "_ab_stale", False) and \
+                getattr(self, "_pv_auto_last", None) == want:
+            return False
+        if getattr(self.ab, "playing", False):
+            return False                                                # nie przerywaj słuchania
+        self.preview(auto=True)
+        return False
+
+    def preview(self, auto=False):
         tracks = self._pv_tracks()
         i = self.pv_track_row.get_selected()
         if not tracks or i >= len(tracks) or self.busy:
@@ -1554,7 +2194,8 @@ class AlbumPage(Gtk.Box):
         if mkey == "smart":
             sp = self._smart_plan()
             if not sp:
-                self.win.toast(tr("sa_wait"))
+                if not auto:
+                    self.win.toast(tr("sa_wait"))
                 return
             mkey = sp[0][t.info.path][0]
         self.ab.stop()
@@ -1563,9 +2204,12 @@ class AlbumPage(Gtk.Box):
         self.pv_spin.set_spinning(True)
         self.pv_row.set_subtitle(tr("pv_busy"))
         fut = self.ex.submit(jobs.preview_excerpt, t.info.path, mkey, gain, ceil)
-        fut.add_done_callback(lambda f: GLib.idle_add(self._preview_done, t, mkey, key, f))
+        self._pv_auto_last = (i, key)
+        self._pv_full_tok = getattr(self, "_pv_full_tok", 0) + 1
+        self._pv_full_args = (self._pv_full_tok, t, t.info.path, mkey, gain, ceil, key)
+        fut.add_done_callback(lambda f: GLib.idle_add(self._preview_done, t, mkey, key, f, auto))
 
-    def _preview_done(self, t, mkey, key, fut):
+    def _preview_done(self, t, mkey, key, fut, auto=False):
         self.pv_spin.set_spinning(False)
         self.pv_spin.set_visible(False)
         self.pv_btn.set_sensitive(True)
@@ -1583,7 +2227,42 @@ class AlbumPage(Gtk.Box):
         self._ab_key = key
         self._ab_open_base(r["a"], r["b"], r["a_lufs"], r["b_lufs"])
         self.ab_track_row.set_visible(False)
-        self.ab.play()
+        if getattr(self, "_ab_stale", False):
+            self._ab_set_stale(False)
+            self.ab_track_row.set_visible(False)
+        if not auto:
+            self.ab.play()
+        self._pv_full_start()
+        return False
+
+    # 0.29: the bottom A/B plays the WHOLE song – the 20-s excerpt is ready at once, the full song is mastered
+    # in the background (same chain, same gain and ceiling) and replaces it when ready (cached per settings).
+    def _pv_full_start(self):
+        a = getattr(self, "_pv_full_args", None)
+        if not a:
+            return
+        tok, t, path, mkey, gain, ceil, key = a
+        self.ab_group.set_description(self.ab_group.get_description().split(" · ⏳")[0] + " · ⏳ " + tr("pv_full_busy"))
+        fut = self.ex.submit(jobs.preview_excerpt, path, mkey, gain, ceil, 0.0)
+        fut.add_done_callback(lambda f: GLib.idle_add(self._pv_full_done, tok, t, mkey, key, f))
+
+    def _pv_full_done(self, tok, t, mkey, key, fut):
+        if tok != getattr(self, "_pv_full_tok", 0) or t not in self.tracks or self._ab_key != key \
+                or getattr(self, "_ab_stale", False) or (self.results and self.results_key == self._key()):
+            return False                                        # settings / song changed meanwhile – stale result
+        try:
+            r = fut.result()
+        except Exception as e:  # noqa: BLE001
+            L.log(f"pełny odsłuch: {e}", "error", tag="preview")
+            return False
+        if getattr(self.ab, "playing", False):                  # do not cut what is being heard – swap after
+            GLib.timeout_add(1000, lambda: self._pv_full_done(tok, t, mkey, key, fut) and False)
+            return False
+        target = self.target_row.get_model().get_string(self.target_row.get_selected())
+        self.ab_group.set_description(tr("pv_desc_full", name=os.path.basename(t.path),
+                                         preset=tr("mp_" + (mkey if isinstance(mkey, str) else "smart")), target=target))
+        self._ab_open_base(r["a"], r["b"], r["a_lufs"], r["b_lufs"])
+        self.ab_track_row.set_visible(False)
         return False
 
     def show_report(self, text):
@@ -1606,7 +2285,8 @@ class AlbumPage(Gtk.Box):
                     artist=self.artist_row.get_text(), album=self.album_row.get_text(), cover=self.cover,
                     one_file=self.one_file_row.get_active(), gap=self.gap_row.get_value(),
                     xfade=self.xfade_row.get_value(), reference=self.ref_path, codec=self._ab_codec(),
-                    doctor={t.path: t.recipe for t in self.tracks if t.fixed and t.recipe})
+                    doctor={t.path: t.recipe for t in self.tracks if t.fixed and t.recipe},
+                    sources={t.path: t.source for t in self.tracks if t.source})
 
     def set_state(self, d, missing):
         if self.busy:
@@ -1638,6 +2318,10 @@ class AlbumPage(Gtk.Box):
         self._doctor_pending = {p: r for p, r in (d.get("doctor") or {}).items() if p in paths}
         if paths:
             self.add_files(paths)
+            src = d.get("sources") or {}
+            for t in self.tracks:
+                if isinstance(src.get(t.path), dict):
+                    t.source = dict(src[t.path])
         ref = d.get("reference")
         if ref and os.path.exists(ref):
             self.set_reference(ref)

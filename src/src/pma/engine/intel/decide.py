@@ -24,7 +24,7 @@ TONE_CONF = 0.6          # a tonal fix needs at least this confidence (persisten
 CHARACTER = {"warm": "warm", "lofi": "lofi", "rap": "rap", "punch": "punch", "vintage": "vintage",
              "rnb": "warm", "acoustic": None, "studio": None, "radio": None, "space": None, "pop": None,
              "podcast": None, "autotune": None, "gentle": None, "modern": None, "off": None, "smart": None}
-HANDS_OFF = ("manual", "sample")
+HANDS_OFF = ("manual", "sample", "raw")
 DEFECT_ACTIONS = {"dc": ("dc", 1.0), "polarity": ("polarity", 1.0), "clip": ("declip", 1.0)}
 
 

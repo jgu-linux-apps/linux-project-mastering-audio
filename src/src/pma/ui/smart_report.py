@@ -32,6 +32,7 @@ ACT = {"fixed": ("object-select-symbolic", "success", "rp_k_fixed"), "kept": ("l
 STATUS = {"analysis": ("sr-light", "rp_st_analysis"), "applied": ("sr-good", "rp_st_applied"),
           "done": ("sr-good", "rp_st_done"), "nothing": ("sr-good", "rp_st_nothing"), "unchanged": ("sr-muted", "rp_st_unchanged"),
           "partial": ("sr-light", "rp_st_partial"), "error": ("sr-bad", "rp_st_error")}
+from ..engine.report import ASSESS  # noqa: E402  one table for engine + window
 REC = {"ok": ("sr-good", "rp_l_ok"), "attention": ("sr-fix", "rp_l_attention"), "problem": ("sr-bad", "rp_l_problem")}
 
 
@@ -46,7 +47,8 @@ def _css():
 
 
 def pill(text, cls):
-    lb = Gtk.Label(label=text, valign=Gtk.Align.CENTER)
+    lb = Gtk.Label(label=text, valign=Gtk.Align.CENTER, wrap=True, max_width_chars=24,
+                   justify=Gtk.Justification.CENTER)          # a long status wraps instead of widening the window
     lb.add_css_class("sr-pill")
     lb.add_css_class(cls)
     return lb
@@ -95,7 +97,7 @@ class SmartReport(Adw.Window):
         # header
         hd = Gtk.Box(spacing=10)
         hd.append(Gtk.Image(icon_name="audio-x-generic-symbolic"))
-        t = Gtk.Label(label=r["title"], xalign=0, hexpand=True)
+        t = Gtk.Label(label=r["title"], xalign=0, hexpand=True, wrap=True)
         t.add_css_class("title-3")
         hd.append(t)
         cls, key = STATUS.get(r.get("status", "done"), STATUS["done"])
@@ -123,46 +125,32 @@ class SmartReport(Adw.Window):
                 g.attach(v_, 1, n_, 1, 1)
             card.append(g)
             b.append(card)
-        panel = None
-        if r.get("charts") and r["charts"].get("before"):    # 0.28: „Pokaż wykresy” (real measurements only)
-            from .charts import ChartsPanel
-            panel = ChartsPanel(r["charts"])
-        if r.get("listen"):
-            b.append(self._listen(r["listen"], panel))
-        if panel is not None:
-            b.append(panel)
         if r.get("history"):
             h = Gtk.Label(label=r["history"], xalign=0, wrap=True)
             h.add_css_class("caption")
             h.add_css_class("warning")
             b.append(h)
-        # score
-        if r.get("score") is not None or r.get("verdict"):
-            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            card.add_css_class("card")
-            card.add_css_class("sr-card")
-            top = Gtk.Box()
-            lab = Gtk.Label(label=tr(r.get("score_title", "rp_score")), xalign=0, hexpand=True)
-            lab.add_css_class("heading")
-            top.append(lab)
-            if r.get("score") is not None:
-                sc = Gtk.Label(label=f"{r['score']}/100")
-                sc.add_css_class("sr-score")
-                sc.add_css_class("success" if r["score"] >= 75 else "warning" if r["score"] >= 55 else "error")
-                top.append(sc)
-            card.append(top)
-            if r.get("score") is not None:
-                bar = Gtk.LevelBar(min_value=0, max_value=100, value=r["score"])
-                card.append(bar)
-            v = Gtk.Label(label=r.get("verdict", ""), xalign=0, wrap=True)
+        # 1. assessment (0.29 stage 7: one plain status, no 0–100 score)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card.add_css_class("card")
+        card.add_css_class("sr-card")
+        top = Gtk.Box(spacing=8)
+        lab = Gtk.Label(label=tr("rp_h_assess"), xalign=0, hexpand=True)
+        lab.add_css_class("heading")
+        top.append(lab)
+        lvl, akey = ASSESS.get(r.get("assessment"), ASSESS["listen"])
+        top.append(pill(tr(akey), REC[lvl][0]))
+        card.append(top)
+        if r.get("verdict"):
+            v = Gtk.Label(label=r["verdict"], xalign=0, wrap=True)
             v.add_css_class("dim-label")
             card.append(v)
-            conf = r.get("confidence")
-            if conf and conf[0] != "high":
-                c = Gtk.Label(label=tr("rp_conf_" + conf[0]) + (f" – {conf[1]}" if conf[1] else ""), xalign=0, wrap=True)
-                c.add_css_class("caption")
-                card.append(c)
-            b.append(card)
+        conf = r.get("confidence")
+        if conf and conf[0] != "high":
+            c = Gtk.Label(label=tr("rp_conf_" + conf[0]) + (f" – {conf[1]}" if conf[1] else ""), xalign=0, wrap=True)
+            c.add_css_class("caption")
+            card.append(c)
+        b.append(card)
         # 1. found
         if r.get("diagnostics"):
             b.append(self._head(r.get("heads", {}).get("found", "rp_h_found")))
@@ -181,27 +169,34 @@ class SmartReport(Adw.Window):
                 box.append(row)
             b.append(box)
             b.append(Gtk.Separator())
-        # 2. done
-        if r.get("actions"):
-            b.append(self._head(r.get("heads", {}).get("done", "rp_h_done")))
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            for a in r["actions"]:
-                icon, cls, key = ACT[a["kind"]]
-                row = Gtk.Box(spacing=10)
-                im = Gtk.Image(icon_name=icon, valign=Gtk.Align.START)
-                im.add_css_class(cls)
-                row.append(im)
-                txt = a["text"][:1].upper() + a["text"][1:]
-                row.append(Gtk.Label(label=txt, xalign=0, wrap=True, hexpand=True))
-                if key:
-                    k = Gtk.Label(label=tr(key), valign=Gtk.Align.START)
-                    k.add_css_class("caption")
-                    k.add_css_class("dim-label")
-                    row.append(k)
-                box.append(row)
-            b.append(box)
+        # 3–5. plan / done / skipped
+        acts = r.get("actions") or []
+        if r.get("heads", {}).get("done"):
+            groups = [(r["heads"]["done"], acts)]
+        else:
+            groups = [("rp_h_plan", [x for x in acts if x["kind"] == "plan"]),
+                      ("rp_h_done", [x for x in acts if x["kind"] in ("fixed", "info")]),
+                      ("rp_h_skipped", [x for x in acts if x["kind"] in ("kept", "failed")])]
+        for head, items in groups:
+            if items:
+                self._actions(b, head, items)
+        # 6. verification
+        ver = r.get("verification")
+        if ver:
+            b.append(self._head("rp_h_verify"))
+            vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)   # stacked: fits a 420 px window
+            vl = ver["outcome"]
+            vb.append(pill(tr("rp_vo_" + vl), {"improved": "sr-good", "no_change": "sr-good", "worse": "sr-bad",
+                                                "unsafe": "sr-bad"}.get(vl, "sr-light")))
+            vb.get_first_child().set_halign(Gtk.Align.START)
+            vb.append(Gtk.Label(label=ver.get("text", ""), xalign=0, wrap=True, max_width_chars=40))
+            b.append(vb)
+            for line in ver.get("rounds") or []:
+                ll = Gtk.Label(label="• " + line, xalign=0, wrap=True, max_width_chars=40)
+                ll.add_css_class("caption")
+                b.append(ll)
             b.append(Gtk.Separator())
-        # 3. result
+        # 7. before / after
         if r.get("result"):
             b.append(self._head("rp_h_result"))
             grid = Gtk.Grid(column_spacing=24, row_spacing=4)
@@ -219,7 +214,22 @@ class SmartReport(Adw.Window):
                     grid.attach(v, n + 1, i, 1, 1)
             b.append(grid)
             b.append(Gtk.Separator())
-        # 4. recommendation
+        # 8. charts – only real measurements; missing data is said, never drawn
+        panel = None
+        if r.get("charts") and r["charts"].get("before"):
+            from .charts import ChartsPanel
+            panel = ChartsPanel(r["charts"])
+        if r.get("listen") or panel is not None or r.get("charts_none"):
+            b.append(self._head("rp_h_charts"))
+        if r.get("listen"):
+            b.append(self._listen(r["listen"], panel))
+        if panel is not None:
+            b.append(panel)
+        elif r.get("charts_none"):
+            nl = Gtk.Label(label=r["charts_none"], xalign=0, wrap=True)
+            nl.add_css_class("dim-label")
+            b.append(nl)
+        # 9. recommendation
         rec = r.get("recommendation")
         if rec:
             rh = Gtk.Box()
@@ -299,7 +309,10 @@ class SmartReport(Adw.Window):
             self._ab = ABPlayer()
             self.connect("close-request", lambda *_: (self._ab.stop(), False)[1])
         ab = self._ab
-        ga, gb, _ref = ABPlayer.matched_gains(ls["a_lufs"], ls["b_lufs"])
+        la, lb_ = ls.get("a_lufs"), ls.get("b_lufs")
+        if la is None or lb_ is None:                        # loudness unknown -> play both as they are
+            la = lb_ = -14.0
+        ga, gb, _ref = ABPlayer.matched_gains(la, lb_)
         if ab.paths != (ls["a"], ls["b"]):
             ab.stop()
             ab.paths, ab._gain_db, ab.side = (ls["a"], ls["b"]), (ga, gb), "b"
@@ -333,6 +346,26 @@ class SmartReport(Adw.Window):
             box.append(wb)
             self._ab_btn = wb
         return box
+
+    def _actions(self, b, head, items):
+        b.append(self._head(head))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        for a in items:
+            icon, cls, key = ACT[a["kind"]]
+            row = Gtk.Box(spacing=10)
+            im = Gtk.Image(icon_name=icon, valign=Gtk.Align.START)
+            im.add_css_class(cls)
+            row.append(im)
+            txt = a["text"][:1].upper() + a["text"][1:]
+            row.append(Gtk.Label(label=txt, xalign=0, wrap=True, hexpand=True))
+            if key and a["kind"] != "plan":
+                k = Gtk.Label(label=tr(key), valign=Gtk.Align.START)
+                k.add_css_class("caption")
+                k.add_css_class("dim-label")
+                row.append(k)
+            box.append(row)
+        b.append(box)
+        b.append(Gtk.Separator())
 
     def _head(self, key):
         lb = Gtk.Label(label=tr(key), xalign=0)

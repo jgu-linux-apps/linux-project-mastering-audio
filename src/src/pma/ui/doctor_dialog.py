@@ -86,7 +86,10 @@ class DoctorDialog(Adw.Window):
         self.accept_btn = Gtk.Button(label=tr("dr_accept"), visible=False)
         self.accept_btn.add_css_class("suggested-action")
         self.accept_btn.connect("clicked", lambda *_: self._accept())
-        for w in (self.undo_btn, self.apply_btn, self.accept_btn):
+        self.report_btn = Gtk.Button(label=tr("rp_open_report"), sensitive=False,
+                                     tooltip_text=tr("rp_open_report_tip"))
+        self.report_btn.connect("clicked", lambda *_: self._report())
+        for w in (self.report_btn, self.undo_btn, self.apply_btn, self.accept_btn):
             bar.append(w)
         tv.add_bottom_bar(bar)
         self.set_content(tv)
@@ -168,9 +171,15 @@ class DoctorDialog(Adw.Window):
             L.log(f"doctor: {e}", "error", tag="doctor")
             self.verdict.set_text(str(e))
             return False
-        self.state[i].update(fixed=out, m2=m2, f2=f2, pending=True)
+        from ..engine.intel.auto import verify as VF
+        oc = VF.findings_outcome(self.state[i].get("f"), f2, True)[0]
+        # 0.29 stage 7: a correction that made it worse is not offered – the original stays (safer version)
+        self.state[i].update(fixed=out, m2=m2, f2=f2, pending=oc != "worse", worse=oc == "worse")
         self._show()
-        self.ab.play()
+        if oc == "worse":
+            self.verdict.set_text(tr("rp_dr_worse"))
+        else:
+            self.ab.play()
         return False
 
     def _accept(self):
@@ -207,6 +216,7 @@ class DoctorDialog(Adw.Window):
             self.apply_btn.set_sensitive(False)
             self.undo_btn.set_visible(bool(it.get("fixed")) and self.ctx == "album")
             self.accept_btn.set_visible(False)
+            self.report_btn.set_sensitive(False)
             self._ab_load(it, st)
             return
         n_fix = sum(1 for d in st["f"] if d["sev"] == "fix")
@@ -237,8 +247,29 @@ class DoctorDialog(Adw.Window):
             self._grid(st["m"], st["m2"])
         self.apply_btn.set_sensitive(bool(st.get("recipe")) and not st.get("f2"))
         self.accept_btn.set_visible(bool(st.get("pending")))
+        self.report_btn.set_sensitive(bool(st.get("f")))
         self.undo_btn.set_visible(self.ctx == "album" and bool(st.get("f2") or it.get("fixed")))
         self._ab_load(it, st)
+
+    def _report(self):
+        from ..engine import report as RP
+        from .smart_report import SmartReport
+        i = self._i()
+        it, st = self.items[i], self.state.get(i, {})
+        m1, m2 = st.get("m") or {}, st.get("m2") or {}
+        rows = [dict(label=name, before=fmt.format(m1[k]), after=fmt.format(m2[k]))
+                for k, name, fmt in METRICS if k in m1 and k in m2]
+        fixed = st.get("fixed") if not st.get("worse") else None
+        rp = RP.doctor(it["name"], it["path"], st.get("f"), st.get("f2") if fixed else None, fixed, rows, tr,
+                       pending=bool(st.get("pending")))
+        if fixed and rp.get("listen"):
+            rp["listen"].update(a_lufs=m1.get("lufs"), b_lufs=m2.get("lufs"))
+        if st.get("worse"):
+            rp["verification"] = RP.verification("worse", tr, lines=[tr("rp_dr_worse")])
+            rp["assessment"] = "unsafe"
+            rp["recommendation"] = dict(level="problem", text=tr("rp_dr_rec_worse"))
+        self.ab.stop()
+        SmartReport(self, [rp]).present()
 
     def _grid(self, m1, m2):
         g = self.grid
