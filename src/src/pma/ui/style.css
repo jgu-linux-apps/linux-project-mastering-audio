@@ -7,32 +7,21 @@ window.splash > * {
 .splash-frame {
   border-radius: 18px;
 }
-.splash-status {
-  color: #8c96be;
-  font-size: 0.82em;
-  letter-spacing: 0.04em;
-}
-.splash-made {
-  color: #dfe5ff;
-  font-size: 0.9em;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-}
-.splash-supported {
-  color: #b39dff;
-  font-size: 0.78em;
-  letter-spacing: 0.06em;
-}
-progressbar.splash-progress > trough {
-  min-height: 4px;
-  border-radius: 2px;
-  background: #1e2547;
-}
+.splash-status { font-size: 0.82em; letter-spacing: 0.04em; }
+.splash-dark .splash-status, .splash-dark .splash-kicker, .splash-dark .splash-tag { color: #8a90b8; }
+.splash-light .splash-status, .splash-light .splash-kicker, .splash-light .splash-tag { color: #5d6488; }
+.splash-dark .splash-name { color: #f4f5ff; }
+.splash-light .splash-name { color: #141833; }
+progressbar.splash-progress > trough { min-height: 3px; border-radius: 2px; }
+.splash-dark progressbar.splash-progress > trough { background: #262b50; }
+.splash-light progressbar.splash-progress > trough { background: #d3d8ea; }
 progressbar.splash-progress > trough > progress {
-  min-height: 4px;
+  min-height: 3px;
   border-radius: 2px;
-  background-image: linear-gradient(to right, #00e5ff, #8b5cf6 55%, #ff3ea5);
-  box-shadow: 0 0 8px rgba(139, 92, 246, 0.8);
+  background-image: linear-gradient(to right, #22d3ee, #7c5cff 55%, #ec4899);
+}
+.splash-light progressbar.splash-progress > trough > progress {
+  background-image: linear-gradient(to right, #0072ff, #6d28d9 55%, #e0157a);
 }
 
 /* ---------- okno główne ---------- */

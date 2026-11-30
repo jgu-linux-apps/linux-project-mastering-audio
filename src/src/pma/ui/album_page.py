@@ -28,6 +28,30 @@ from .spectrum import SpectrumView  # noqa: E402
 from .. import log as L  # noqa: E402
 
 
+_COMPACT_CSS = """
+list.boxed-list > row.album-trow, row.album-trow, row.album-trow > box, row.album-trow box.header,
+row.album-trow box.title { min-height: 0; }
+list.boxed-list > row.album-trow > box.header { padding-top: 3px; padding-bottom: 3px; min-height: 0; }
+list.boxed-list > row.album-trow > box.header > box.title { padding: 0; margin: 0; min-height: 0; }
+row.album-trow label.title { font-size: 0.9em; }
+row.album-trow label.subtitle { font-size: 0.8em; }
+row.album-trow button { min-height: 24px; min-width: 24px; padding: 0; margin: 0; }
+.step-num { min-width: 22px; min-height: 22px; border-radius: 999px; font-size: 0.8em; font-weight: bold;
+            background: alpha(currentColor, 0.1); }
+"""
+_css_done = []
+
+
+def _compact_css():
+    """1.0: zwarta lista i numery kroków – priorytet ponad motywami (APPLICATION + 2)."""
+    if _css_done:
+        return
+    p = Gtk.CssProvider()
+    p.load_from_string(_COMPACT_CSS)
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
+    _css_done.append(p)
+
+
 class ATrack:
     def __init__(self, path):
         self.path = path
@@ -44,6 +68,7 @@ class ATrack:
 class AlbumPage(Gtk.Box):
     def __init__(self, win, executor):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        _compact_css()
         self.win = win
         self.ex = executor
         self.tracks = []
@@ -87,21 +112,20 @@ class AlbumPage(Gtk.Box):
         self.columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=40, homogeneous=True)
         self.columns.set_vexpand(False)       # rozciąganie wykresu kończy się na wysokości kolumn, nie okna
         for m in ("top", "bottom", "start", "end"):
-            getattr(self.columns, f"set_margin_{m}")(28 if m in ("start", "end") else 24 if m == "top" else 0)
-        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28)      # wykres rozciąga się do dołu prawej kolumny
+            getattr(self.columns, f"set_margin_{m}")(28 if m in ("start", "end") else 12 if m == "top" else 0)
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)      # wykres rozciąga się do dołu prawej kolumny
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28, valign=Gtk.Align.START)
         self.columns.append(left)
         self.columns.append(right)
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28)
         outer.append(self.columns)
-        self.ab_holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)     # odsłuch A/B na całą szerokość
-        for m in ("bottom", "start", "end"):
-            getattr(self.ab_holder, f"set_margin_{m}")(28 if m != "bottom" else 24)
-        outer.append(self.ab_holder)
+        self.ab_holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)     # 1.0: odsłuch A/B pod wykresem (lewa kolumna)
+        outer.set_margin_bottom(24)
         clamp = Adw.Clamp(maximum_size=3000, tightening_threshold=2600, child=outer)
         page = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=clamp)
         C.wheel_scrolls_page(page)
-        tg = Adw.PreferencesGroup(title=tr("a_tracks"), description=tr("a_tracks_sub"))
+        tg = Adw.PreferencesGroup(title=tr("a_tracks"))      # 1.0: podpowiedź w dymku (mniej wysokości)
+        tg.set_tooltip_text(tr("a_tracks_sub"))
         hb = Gtk.Box(spacing=4)
         for icon, tip, cb in (("list-add-symbolic", tr("add_files"), self.choose_files),
                               ("edit-clear-all-symbolic", tr("clear"), self.clear)):
@@ -110,25 +134,41 @@ class AlbumPage(Gtk.Box):
             b.connect("clicked", lambda *_, cb=cb: cb())
             hb.append(b)
         tg.set_header_suffix(hb)
-        self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self.list.connect("row-activated", lambda _l, row: self._track_clicked(row))   # 1.0: klik = odsłuch
         self.list.add_css_class("boxed-list")
-        tg.add(self.list)
+        self.list.add_css_class("album-compact")
+        # 1.0: zwarta lista – powyżej ~8 utworów przewija się wewnątrz karty, nie rozpycha strony
+        self.list_sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
+                                          max_content_height=8 * 42, child=self.list)
+        tg.add(self.list_sw)
         left.append(tg)
 
-        self.chart_group = Adw.PreferencesGroup(title=tr("chart_title"), description=tr("chart_sub"), visible=False)
+        self.chart_group = Adw.PreferencesGroup(title=tr("chart_title"), visible=False)   # 1.0: opis w legendzie wykresu
         self.chart = AlbumChart()
-        self.chart.set_vexpand(True)
-        card = Gtk.Box(vexpand=True)
+        self.chart.set_content_height(140)            # 1.0: ok. 60% niższy niż dawniej (bez rozciągania)
+        card = Gtk.Box()
         self.chart_card = card
         card.add_css_class("card")
         card.add_css_class("chart-card")
         for m in ("top", "bottom", "start", "end"):
-            getattr(self.chart, f"set_margin_{m}")(12)
+            getattr(self.chart, f"set_margin_{m}")(8)
         card.append(self.chart)
         self.chart_group.add(card)
         left.append(self.chart_group)
+        left.append(self.ab_holder)
 
-        mg = Adw.PreferencesGroup(title=tr("a_master"), description=tr("a_master_sub"))
+        # 1.0: prawa kolumna = „Kroki płyty” – tryb pracy na górze, potem 5 zwijanych kroków w kolejności pracy
+        mg = Adw.PreferencesGroup(title=tr("st_title"), description=tr("st_sub"))
+        self.steps_group = mg
+        self.step = {}
+        for n, key in enumerate(("doctor", "ref", "master", "norm", "out"), 1):
+            e = Adw.ExpanderRow(title=tr("st_" + key))
+            e.add_css_class("album-step")
+            num = Gtk.Label(label=str(n), valign=Gtk.Align.CENTER)
+            num.add_css_class("step-num")
+            e.add_prefix(num)
+            self.step[key] = e
         self.master_row = Adw.ComboRow(title=tr("master_style"),
                                        model=Gtk.StringList.new([tr("mp_" + k) for k in M.ORDER]))
         # niewidoczny „bliźniak” przycisków z nagłówka „Utwory” – nagłówki i karty obu kolumn zaczynają się równo
@@ -170,10 +210,11 @@ class AlbumPage(Gtk.Box):
         self.auto_run_row.add_suffix(self.auto_run_btn)
         mg.add(self.auto_mode_row)
         mg.add(self.auto_run_row)
-        mg.add(self.master_row)
+        se = self.step
+        se["master"].add_row(self.master_row)
         self.pv_track_row = Adw.ComboRow(title=tr("pv_track"), subtitle=tr("pv_sub"))
         self.pv_track_row.connect("notify::selected", lambda *_: (self._pv_auto(), self._auto_refresh()))
-        mg.add(self.pv_track_row)
+        se["master"].add_row(self.pv_track_row)
         pv = Adw.ActionRow(title=tr("pv_play"))
         self.pv_btn = Gtk.Button(icon_name="media-playback-start-symbolic", valign=Gtk.Align.CENTER,
                                  tooltip_text=tr("pv_play"))
@@ -185,10 +226,8 @@ class AlbumPage(Gtk.Box):
         pv.add_suffix(self.pv_btn)
         pv.set_activatable_widget(self.pv_btn)
         self.pv_row = pv
-        mg.add(pv)
-        right.append(mg)
+        se["master"].add_row(pv)
 
-        ng = Adw.PreferencesGroup(title=tr("a_norm"), description=tr("a_norm_sub"))
         # krótkie nazwy na liście (bez ucinania „…”), pełny opis w podpisie wiersza
         self.target_row = Adw.ComboRow(title=tr("target"),
                                        model=Gtk.StringList.new([tr("tshort_" + k) for k in N.TARGET_ORDER]))
@@ -203,14 +242,13 @@ class AlbumPage(Gtk.Box):
         self.mode_row = Adw.ComboRow(title=tr("mode"), model=Gtk.StringList.new([tr("mshort_" + m) for m in N.MODES]))
         for r in (self.target_row, self.mode_row):
             r.connect("notify::selected", lambda *_: self._refresh_rows())
-        ng.add(self.target_row)
-        ng.add(self.manual_row)
-        ng.add(self.mode_row)
-        right.append(ng)
-        right.append(self._doctor_group())
-        right.append(self._ref_group())
+        for r in (self.target_row, self.manual_row, self.mode_row):
+            se["norm"].add_row(r)
+        self._doctor_group()
+        self._ref_group()
 
-        o = Adw.PreferencesGroup(title=tr("output"))
+        o = se["out"]
+        o.add = o.add_row
         self.wavq_row = Adw.ComboRow(title=tr("wav_quality"),
                                      model=Gtk.StringList.new([tr("wshort_cd"), tr("wshort_hires")]))
         self.wavq_row.connect("notify::selected", lambda *_: self.wavq_row.set_subtitle(
@@ -256,7 +294,10 @@ class AlbumPage(Gtk.Box):
             self.one_file_row.bind_property("active", r, "visible", 0)
             r.set_visible(False)
         self.xfade_row.connect("notify::value", lambda *_: self.gap_row.set_sensitive(self.xfade_row.get_value() == 0))
-        right.append(o)
+        for key in ("doctor", "ref", "master", "norm", "out"):
+            mg.add(se[key])
+        right.append(mg)
+        self._steps_sum = None
         self.ab_holder.append(self._ab_group())
         return page
 
@@ -266,7 +307,7 @@ class AlbumPage(Gtk.Box):
         self.ab_track_row = Adw.ComboRow(title=tr("ab_track"))
         self.ab_track_row.connect("notify::selected", lambda *_: self._ab_load())
         g.add(self.ab_track_row)
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         card.add_css_class("card")
         for m in ("top", "bottom", "start", "end"):
             getattr(card, f"set_margin_{m}")(0)
@@ -308,8 +349,11 @@ class AlbumPage(Gtk.Box):
         self.codec_spin = Gtk.Spinner(visible=False)
         self.codec_info = Gtk.Label(xalign=0, wrap=True, hexpand=True)
         self.codec_info.add_css_class("caption")
-        for w in (clab, self.codec_dd, self.codec_spin, self.codec_info):
-            crow.append(w)
+        for w in (clab, self.codec_dd, self.codec_spin):        # 1.0: kodek w wierszu odtwarzacza (mniej wysokości)
+            row.append(w)
+        crow.append(self.codec_info)
+        self.codec_info.bind_property("label", crow, "visible", 0, lambda _b, v: bool(v))
+        crow.set_visible(False)
         card.append(crow)
         meters = Gtk.Box(spacing=24, homogeneous=True)
         for m in ("start", "end"):
@@ -323,21 +367,24 @@ class AlbumPage(Gtk.Box):
             col.append(lab)
             self.ab_meter_boxes[side] = col
             meters.append(col)
-        card.append(meters)
-        self.ab_spec = SpectrumView(170)
+        # 1.0: mierniki + widmo zwinięte pod przyciskiem „Widmo” (karta mieści się na ekranie bez przewijania)
+        self.ab_more = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.ab_more.append(meters)
+        self.ab_spec = SpectrumView(150)
         for m in ("start", "end"):
             getattr(self.ab_spec, f"set_margin_{m}")(12)
         self.ab_spec.set_tooltip_text(tr("spec_tip"))
-        card.append(self.ab_spec)
+        self.ab_more.append(self.ab_spec)
         self.ab_spec_diff = Gtk.Label(xalign=0, wrap=True)
         self.ab_spec_diff.add_css_class("caption")
         for m in ("start", "end"):
             getattr(self.ab_spec_diff, f"set_margin_{m}")(12)
-        card.append(self.ab_spec_diff)
+        self.ab_more.append(self.ab_spec_diff)
+        self.ab_more_rev = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN, child=self.ab_more,
+                                        reveal_child=False)
+        card.append(self.ab_more_rev)
         # dokładna głośność na żywo (EBU R128) – obie wersje, tak jak je słychać po wyrównaniu
-        grid = Gtk.Grid(column_spacing=24, row_spacing=4, halign=Gtk.Align.CENTER)
-        for m in ("top", "bottom"):
-            getattr(grid, f"set_margin_{m}")(6)
+        grid = Gtk.Grid(column_spacing=24, row_spacing=0, halign=Gtk.Align.CENTER)
         self.ab_vals = {}
         for c, side in enumerate(("a", "b"), 1):
             h = Gtk.Label(label=tr("ab_" + side), xalign=1)
@@ -359,15 +406,24 @@ class AlbumPage(Gtk.Box):
                 self.ab_vals[side + key] = v
         card.append(grid)
         # 0.28: „Wykres” – the same charts as in SMART REPORT, following this A/B player (heard side + position)
-        self.ab_chart_btn = Gtk.ToggleButton(halign=Gtk.Align.START, tooltip_text=tr("ch_ab_tip"))
+        self.ab_chart_btn = Gtk.ToggleButton(tooltip_text=tr("ch_ab_tip"))
+        self.ab_more_btn = Gtk.ToggleButton(tooltip_text=tr("ab_more_tip"))
+        mc = Gtk.Box(spacing=6)
+        mc.append(Gtk.Image(icon_name="view-reveal-symbolic"))
+        mc.append(Gtk.Label(label=tr("ab_more")))
+        self.ab_more_btn.set_child(mc)
+        self.ab_more_btn.connect("toggled", lambda b: self.ab_more_rev.set_reveal_child(b.get_active()))
+        abtns = Gtk.Box(spacing=8, halign=Gtk.Align.START)
         for m in ("start", "end", "bottom"):
-            getattr(self.ab_chart_btn, f"set_margin_{m}")(12)
+            getattr(abtns, f"set_margin_{m}")(12)
+        abtns.append(self.ab_more_btn)
+        abtns.append(self.ab_chart_btn)
         wc = Gtk.Box(spacing=6)
         wc.append(Gtk.Image(icon_name="utilities-system-monitor-symbolic"))
         wc.append(Gtk.Label(label=tr("ch_ab_btn")))
         self.ab_chart_btn.set_child(wc)
         self.ab_chart_btn.connect("toggled", self._ab_chart_toggled)
-        card.append(self.ab_chart_btn)
+        card.append(abtns)
         self.ab_chart_panel = None
         self.ab_chart_rev = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
         for m in ("start", "end", "bottom"):
@@ -388,7 +444,9 @@ class AlbumPage(Gtk.Box):
 
     # ================================================================ referencja
     def _ref_group(self):
-        g = Adw.PreferencesGroup(title=tr("ref_title"), description=tr("ref_sub"))
+        g = self.step["ref"]
+        g.add = g.add_row
+        g.set_subtitle(tr("ref_sub"))
         self.ref_row = Adw.ActionRow(title=tr("ref_none"), activatable=True)
         self.ref_row.add_prefix(Gtk.Image(icon_name="starred-symbolic"))
         self.ref_spin = Gtk.Spinner(valign=Gtk.Align.CENTER, visible=False)
@@ -456,7 +514,8 @@ class AlbumPage(Gtk.Box):
         return g
 
     def _doctor_group(self):
-        g = Adw.PreferencesGroup(title=tr("dr_title"), description=tr("dr_album_sub"))
+        g = self.step["doctor"]
+        g.add = g.add_row
         row = Adw.ActionRow(title=tr("dr_open"), subtitle=tr("dr_open_sub"), activatable=True)
         row.add_prefix(Gtk.Image(icon_name="dialog-information-symbolic"))
         b = Gtk.Button(label=tr("dr_analyze"), valign=Gtk.Align.CENTER)
@@ -465,7 +524,35 @@ class AlbumPage(Gtk.Box):
         row.add_suffix(b)
         row.connect("activated", lambda *_: self.doctor())
         g.add(row)
+        hb = Gtk.Button(label=tr("dr_analyze"), valign=Gtk.Align.CENTER, tooltip_text=tr("dr_open_sub"))
+        hb.add_css_class("flat")
+        hb.connect("clicked", lambda *_: self.doctor())
+        g.add_suffix(hb)                      # dostępne także przy zwiniętym kroku
         return g
+
+    def _steps_refresh(self):
+        """1.0: podsumowania zwiniętych kroków (podtytuły); tylko przy zmianie tekstu."""
+        if not getattr(self, "step", None):
+            return
+
+        def pick(r):
+            m, i = r.get_model(), r.get_selected()
+            return m.get_string(i) if m is not None and 0 <= i < m.get_n_items() else ""
+        nfix = sum(1 for t in self.tracks if t.fixed)
+        fm = [k.upper() for k, c in self.fmt.items() if c.get_active()]
+        norm = pick(self.target_row)
+        if self.manual_row.get_visible():
+            norm = f"{num(self.manual_row.get_value())} LUFS"
+        sm = dict(doctor=tr("st_doc_fixed", n=nfix) if nfix else tr("dr_open_sub"),
+                  ref=os.path.basename(self.ref_path) if self.ref_path else tr("ref_none"),
+                  master=pick(self.master_row),
+                  norm=f"{norm} · {pick(self.mode_row)}",
+                  out=" + ".join(fm or ["—"]) + " · " + pick(self.wavq_row))
+        if sm == self._steps_sum:
+            return
+        self._steps_sum = sm
+        for k, v in sm.items():
+            self.step[k].set_subtitle(C.esc(v))
 
     def doctor(self, start=0):
         from .doctor_dialog import DoctorDialog
@@ -1406,6 +1493,9 @@ class AlbumPage(Gtk.Box):
         self.list.remove_all()
         for n, t in enumerate(self.tracks, 1):
             row = Adw.ActionRow(title=C.esc(os.path.basename(t.path)))
+            row.add_css_class("album-trow")
+            row.set_activatable(True)
+            row.set_tooltip_text(tr("a_row_listen"))
             num = Gtk.Label(label=f"{n:02d}", width_chars=3)
             num.add_css_class("dim-label")
             num.add_css_class("numeric")
@@ -1422,6 +1512,7 @@ class AlbumPage(Gtk.Box):
                 row.add_suffix(w)
             t.row = row
             self.list.append(row)
+        self.list_sw.set_min_content_height(min(len(self.tracks), 8) * 42)
         self._refresh_rows()
 
     def _analyzed(self, t, fut):
@@ -2086,6 +2177,9 @@ class AlbumPage(Gtk.Box):
         self.ab_play.set_tooltip_text(tr("pause") if p else tr("play"))
 
     def _ab_tick(self):
+        self._st_n = (getattr(self, "_st_n", 0) + 1) % 5
+        if not self._st_n:
+            self._steps_refresh()
         if self.ab.pipe:
             self.ab.check_stall()
             pend = self.ab.pending_position()
@@ -2144,6 +2238,27 @@ class AlbumPage(Gtk.Box):
         elif self._ab_stale and self.results and self.results_key == cur:
             self._ab_fill()
 
+    def _track_clicked(self, row):
+        """1.0: klik w utwór na liście -> ten utwór w odsłuchu A/B (po eksporcie: jego wynik, inaczej próbka)."""
+        t = next((t for t in self.tracks if t.row is row), None)
+        if t is None or not t.info or t.info.error or self.busy:
+            return
+        res = getattr(self, "_ab_res", None) or []
+        if res and not self._ab_stale and self.results_key == self._key():
+            for i, r in enumerate(res):
+                if r["info"].path == t.info.path:
+                    self.ab_track_row.set_selected(i)
+                    return
+        pv = self._pv_tracks()
+        if t in pv:
+            self.ab.stop()
+            self._ab_sync()
+            if self.pv_track_row.get_selected() == pv.index(t):
+                self._pv_auto_last = None
+                self._pv_auto()
+            else:
+                self.pv_track_row.set_selected(pv.index(t))
+
     def _pv_tracks(self):
         return [t for t in self.tracks if t.info and not t.info.error]
 
@@ -2174,8 +2289,10 @@ class AlbumPage(Gtk.Box):
         if self.ab_group.get_visible() and not getattr(self, "_ab_stale", False) and \
                 getattr(self, "_pv_auto_last", None) == want:
             return False
-        if getattr(self.ab, "playing", False):
-            return False                                                # nie przerywaj słuchania
+        if getattr(self.ab, "playing", False) and getattr(self, "_pv_auto_last", None) and \
+                self._pv_auto_last[1] == want[1]:
+            return False                        # ta sama konfiguracja – nie przerywaj słuchania
+        self.ab.stop()                          # 1.0: inny utwór / inny mastering -> odsłuch liczy się od nowa
         self.preview(auto=True)
         return False
 

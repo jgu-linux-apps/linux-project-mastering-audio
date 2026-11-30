@@ -129,6 +129,8 @@ class AlbumChart(Gtk.DrawingArea):
         if hi - lo < 8:
             lo = hi - 8
         step = 2 if hi - lo <= 16 else 5
+        while ph / ((hi - lo) / step) < 16:        # 1.0: niski wykres – co najmniej 16 px między etykietami osi
+            step = {2: 5, 5: 10}.get(step, step * 2)
 
         def Y(v):
             return top + (hi - v) / (hi - lo) * ph

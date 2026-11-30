@@ -35,6 +35,7 @@ S = {
         "about_comments": "Mastering ścieżek wokalu i normalizacja głośności albumu.",
         "made_by": "made by: JGu",
         "supported_by": "Supported by Claude",
+        "splash_tag": "Mastering wokali i płyt — prowadzony przez Smart",
         "lang_restart": "Język zostanie zmieniony po ponownym uruchomieniu.",
         "quit_busy_title": "Praca w toku",
         "quit_busy_body": "Zamknięcie przerwie przetwarzanie. Zakończyć?",
@@ -143,6 +144,7 @@ S = {
         "made_by": "made by: JGu",
         "supported_by": "Supported by Claude",
         "lang_restart": "The language will change after restarting the app.",
+        "splash_tag": "Vocal and album mastering — guided by Smart",
         "quit_busy_title": "Work in progress",
         "quit_busy_body": "Closing will stop processing. Quit anyway?",
         "play": "Play",
@@ -2161,12 +2163,22 @@ S["pl"]['ch_more'] = 'Więcej widoków:'
 S["en"]['ch_more'] = 'More views:'
 S["pl"].update({
     'ch_ab_btn': 'Wykres', 'ch_ab_tip': 'Wykresy słuchanego materiału – podświetlona wersja = ta, którą słyszysz',
+    'a_row_listen': 'Kliknij, aby odsłuchać ten utwór (A/B)',
+    'ab_more': 'Widmo i mierniki', 'ab_more_tip': 'Pokaż mierniki A/B, widmo i różnicę barwy',
+    'st_title': 'Kroki płyty', 'st_sub': 'Tryb pracy i ustawienia w kolejności pracy – rozwiń krok, aby go zmienić',
+    'st_doctor': 'Diagnoza · Mastering Doctor', 'st_ref': 'Utwór referencyjny', 'st_master': 'Mastering miksu',
+    'st_norm': 'Normalizacja głośności', 'st_out': 'Zapis', 'st_doc_fixed': 'Poprawione utwory: {n}',
     'ch_ab_heard': 'Słuchasz: {name} · {state}', 'ch_ab_playing': 'odtwarzanie', 'ch_ab_paused': 'zatrzymane',
     'ch_ab_avg': 'Widmo i tabele opisują cały plik (uśrednione). Pionowa linia na Fali, Dynamice i Stereo '
                  '= rzeczywista pozycja odtwarzania.',
 })
 S["en"].update({
     'ch_ab_btn': 'Chart', 'ch_ab_tip': 'Charts of the material you listen to – the highlighted version is the one you hear',
+    'a_row_listen': 'Click to listen to this track (A/B)',
+    'ab_more': 'Spectrum and meters', 'ab_more_tip': 'Show the A/B meters, spectrum and tone difference',
+    'st_title': 'Album steps', 'st_sub': 'Work mode and settings in working order – expand a step to change it',
+    'st_doctor': 'Diagnosis · Mastering Doctor', 'st_ref': 'Reference track', 'st_master': 'Mix mastering',
+    'st_norm': 'Loudness normalization', 'st_out': 'Output', 'st_doc_fixed': 'Fixed tracks: {n}',
     'ch_ab_heard': 'Listening to: {name} · {state}', 'ch_ab_playing': 'playing', 'ch_ab_paused': 'stopped',
     'ch_ab_avg': 'Spectrum and tables describe the whole file (averaged). The vertical line on Waveform, Dynamics and '
                  'Stereo = the real playback position.',
