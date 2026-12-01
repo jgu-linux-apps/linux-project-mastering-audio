@@ -203,8 +203,8 @@ class MainWindow(Adw.ApplicationWindow):
     def _asst_roles_key(self):
         v = self.vocal
         from ..engine.assistant import fingerprint
-        return tuple((t.path, fingerprint(t.path), round(t.volume_db, 1), bool(getattr(t, "vol_lock", False)))
-                     for t in v.tracks)
+        return tuple((t.path, fingerprint(t.path), round(t.volume_db, 1), bool(getattr(t, "vol_lock", False)),
+                      (t.role or {}).get("role"), (t.role or {}).get("state")) for t in v.tracks)
 
     def _asst_roles_now(self):
         """Roles of the vocal tracks from the existing balance analysis (read-only, no change). Cached per track set."""
@@ -225,7 +225,7 @@ class MainWindow(Adw.ApplicationWindow):
             return
         from ..engine.intel.auto import balance as BAL
         self._asst_roles_job = key
-        fut = v.ex.submit(BAL.plan, specs)
+        fut = v.ex.submit(BAL.plan, specs, v.manual_roles())
 
         def done(f):
             try:
@@ -234,6 +234,7 @@ class MainWindow(Adw.ApplicationWindow):
                 res = dict(error=str(e)[:200])
             if self._asst_roles_job == key:
                 self._asst_roles = (key, res)
+                GLib.idle_add(lambda: v.set_role_hints(res) and False)
                 self._asst_roles_job = None
                 GLib.idle_add(lambda: self.assistant.refresh(self.assistant.pop.get_visible()) and False)
         fut.add_done_callback(done)
@@ -635,9 +636,34 @@ class MainWindow(Adw.ApplicationWindow):
             d = Adw.AlertDialog(heading=tr("project_missing_title"),
                                 body=tr("project_missing_body") + "\n\n" + "\n".join(missing[:12]))
             d.add_response("close", tr("close"))
+            if getattr(self.vocal, "role_orphans", None):          # 1.1.0: moved vocals can be pointed to
+                d.add_response("relink", tr("project_relink"))
+                d.set_response_appearance("relink", Adw.ResponseAppearance.SUGGESTED)
+                d.connect("response", lambda _d, r: r == "relink" and self._relink_dialog())
             d.present(self)
+            self._missing_dlg = d
         else:
             self.toast(tr("project_opened", name=os.path.basename(path)))
+
+    def _relink_dialog(self):
+        dlg = Gtk.FileDialog(title=tr("project_relink"))
+        f = Gtk.FileFilter()
+        f.set_name(tr("project_relink"))
+        for ext in ("wav", "WAV", "flac", "mp3", "m4a", "ogg", "aif", "aiff"):
+            f.add_pattern("*." + ext)
+        st = Gio.ListStore.new(Gtk.FileFilter)
+        st.append(f)
+        dlg.set_filters(st)
+
+        def done(d, res):
+            try:
+                files = d.open_multiple_finish(res)
+            except GLib.Error:
+                return
+            paths = [files.get_item(i).get_path() for i in range(files.get_n_items())]
+            n, m = self.vocal.relink(paths)
+            self.toast(tr("project_relinked", n=n, m=m) if n else tr("project_relink_none"))
+        dlg.open_multiple(self, None, done)
 
     # ------------------------------------------------------------------ niezapisane zmiany
     def _state_json(self):

@@ -13,6 +13,7 @@ import numpy as np  # noqa: E402
 import soundfile as sf  # noqa: E402
 
 from ..engine import cleanup as CL  # noqa: E402
+from ..engine import roles_store as RS  # noqa: E402
 from ..engine import scratch as SC  # noqa: E402
 from ..engine import vocal as V  # noqa: E402
 from ..i18n import count, num, plural, tr  # noqa: E402
@@ -24,6 +25,36 @@ from .timeline import Lane, Timeline  # noqa: E402
 
 MAX_TRACKS = 20
 LETTERS = "ABCDEFGHIJKLMNOPQRST"
+
+
+ROLE_UI = ("AUTO",) + RS.ROLE_NAMES           # 1.1.0: AUTO = no user role (never stored)
+ROLE_RGB = dict(AUTO=(0.30, 0.76, 0.42), LEAD_PRIMARY=(0.96, 0.78, 0.14), LEAD_SECONDARY=(0.97, 0.56, 0.18),
+                DOUBLE=(0.36, 0.60, 0.96), ADLIB=(0.68, 0.46, 0.96), BACKING=(0.18, 0.74, 0.76),
+                CHORUS=(0.94, 0.40, 0.66), UNCERTAIN=(0.62, 0.62, 0.68))
+ROLE_WARN_RGB = (0.92, 0.30, 0.24)               # changed / unverified – needs your confirmation
+_ROLE_CSS = []
+
+
+def _role_css():
+    """Role colours on the card list (left stripe + tint) and dots in the role list."""
+    if _ROLE_CSS:
+        return
+    rules = []
+    for k, (r, g, b) in ROLE_RGB.items():
+        c = f"rgb({int(r * 255)},{int(g * 255)},{int(b * 255)})"
+        rules.append(f"dropdown.role-{k.lower()} > button {{ box-shadow: inset 4px 0 0 {c}; "
+                     f"background-color: alpha({c}, 0.16); }}")
+        rules.append(f"label.role-dot-{k.lower()} {{ color: {c}; }}")
+    css = Gtk.CssProvider()
+    css.load_from_data("\n".join(rules).encode(), -1)
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 11)
+    _ROLE_CSS.append(css)
+
+
+def _role_dd_class(dd, key):
+    for k in ROLE_UI:
+        dd.remove_css_class("role-" + k.lower())
+    dd.add_css_class("role-" + key.lower())
 
 
 class VTrack:
@@ -40,6 +71,8 @@ class VTrack:
         self.smart_off = False              # raport SMART → Odrzuć: sam preset, bez korekt Smart Vocal
         self.manual = None                  # własne ustawienia „Ręczny” tej ścieżki (None = wspólne z zakładki)
         self.clips = []                     # osobne klipy (wklejki) na torze tej ścieżki
+        self.track_id = RS.new_id()         # 1.1.0: stała tożsamość ścieżki (nie pozycja, nie nazwa)
+        self.role = None                    # 1.1.0: rola potwierdzona przez użytkownika (roles_store), None = brak
         self.dry = self.wet = None          # pliki dla miksera (już przesunięte o offset_ms)
         self.raw = None                     # (dry, wet) prosto z renderu – przed przesunięciem
         self.duration = 0.0
@@ -122,6 +155,9 @@ class VocalPage(Gtk.Box):
         self._pend = {}                    # (rodzaj, id) -> (obiekt, wartość przed zmianą, timer)
         self._redo = []                    # entries that restore undone states (Ctrl+Shift+Z / Ctrl+Y)
         self._undo = []                    # (rodzaj, obiekt, poprzednia wartość) – Ctrl+Z cofa ostatnią zmianę
+        self._role_dlg = None              # 1.1.0: open role question of SMART AUTO (paused run)
+        self._auto_pending = None
+        self._role_rows = []
         self.fs = None
         self.album_preset = "raw"
         self.busy = False
@@ -354,6 +390,9 @@ class VocalPage(Gtk.Box):
         self.timeline.on_context = self._tl_context
         self.timeline.on_preset = self._tl_preset
         self.timeline.preset_label = lambda t: tr("vp_" + t.preset) if t.preset in V.TRACK_ORDER else ""
+        self.timeline.on_role = self._tl_role
+        self.timeline.connect("realize", lambda *_: self._keep_scroll())    # disables jump-to-focus once
+        self.timeline.role_label = self._role_label
         self.timeline.on_heights = lambda: None
         self.timeline.on_trim = lambda t, a, b: t in self._all() and self._edit(t, ["trim", a, b])
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -938,6 +977,8 @@ class VocalPage(Gtk.Box):
             if old is not None and not old.clips:
                 for k in ("volume_db", "mute", "offset_ms"):
                     setattr(nt, k, getattr(old, k))
+                if old.role:                                    # processed file = other material: kept, to re-confirm
+                    nt.role = dict(old.role, state=RS.CHANGED)
                 nt.ops = [list(o) for o in old.ops if o[0] != "clean"]
                 i = self.tracks.index(old)
                 self.tracks[i] = nt
@@ -1214,6 +1255,10 @@ class VocalPage(Gtk.Box):
         for f in getattr(self, "_auto_futs", {}).values():
             f.cancel()
         self._auto_futs = {}
+        self._auto_pending = None
+        if getattr(self, "_role_dlg", None) is not None:          # a role question of the cancelled run
+            dlg, self._role_dlg = self._role_dlg, None
+            dlg.force_close()
         self.auto_cancel_btn.set_visible(False)
         self.auto_run_btn.set_sensitive(True)
         if getattr(self, "_job", None) and self._job["key"] == "auto_job":
@@ -1229,7 +1274,7 @@ class VocalPage(Gtk.Box):
         out = []
         for t in self.tracks:
             if t.dry and not t.error and self._audible(t, objs):
-                out.append((t, dict(name=os.path.basename(t.path), dry=t.dry, wet=t.wet, fx_gain=V.fx_gain(t.fx),
+                out.append((t, dict(id=t.track_id, name=os.path.basename(t.path), dry=t.dry, wet=t.wet, fx_gain=V.fx_gain(t.fx),
                                     volume_db=t.volume_db, locked=bool(getattr(t, "vol_lock", False) or t.smart_off))))
         return out
 
@@ -1242,7 +1287,8 @@ class VocalPage(Gtk.Box):
         specs = [(t, dict(sp, locked=sp["locked"] or t not in chosen)) for t, sp in specs]
         if len(specs) < 2 or not any(t in chosen for t, _sp in specs):
             return self._auto_after_balance(gen, tracks, out, None, specs)
-        f = self.ex.submit(BAL.plan, [sp for _t, sp in specs])
+        # 1.1.0: confirmed user roles go in by track id (priority 1); the engine classifies the rest
+        f = self.ex.submit(BAL.plan, [sp for _t, sp in specs], self.manual_roles())
 
         def got(fu):
             if gen != getattr(self, "_auto_gen", 0):
@@ -1252,9 +1298,115 @@ class VocalPage(Gtk.Box):
             except Exception as e:  # noqa: BLE001
                 bal = dict(error=str(e)[:200])
                 L.log(f"balans wokali: {e}", "error", tag="smart")
+            self.set_role_hints(bal)
+            q = self._role_questions(bal, specs, chosen) if self.auto_mode == "auto" else []
+            if q:                                   # pause BEFORE the balance – Repair / Cleanup results are kept
+                self._auto_pending = dict(gen=gen, tracks=tracks, out=out, specs=specs, bal=bal)
+                self._role_ask(gen, q)
+                return False
             self._auto_after_balance(gen, tracks, out, bal, specs)
             return False
         f.add_done_callback(lambda fu: GLib.idle_add(got, fu))
+
+    # ---------------------------------------------------------------- 1.1.0 etap 5: pytanie o role w SMART AUTO
+    def _role_questions(self, bal, specs, chosen):
+        """Tracks SMART needs the user for -> [(track, suggested role, reason key)]. Only the problematic ones:
+        an unsure lead set, tracks the engine could not confirm, roles waiting for confirmation (changed /
+        unverified). Confirmed user roles are never asked again."""
+        if not bal or bal.get("error") or not bal.get("tracks"):
+            return []
+        by_id = {sp.get("id"): t for t, sp in specs}
+        need = set(bal.get("needs_confirm") or []) | set(bal.get("ambiguous") or [])
+        if bal.get("lead_confidence") != "certain":
+            need |= set(bal.get("leads") or [])
+        need |= {t.track_id for t, _sp in specs if t.role and t.role.get("state") != RS.OK}
+        out = []
+        for x in bal["tracks"]:
+            t = by_id.get(x.get("id"))
+            if t is None or x["id"] not in need or (t.role and t.role.get("state") == RS.OK):
+                continue
+            if t not in chosen and bal.get("lead_confidence") == "certain":
+                continue                                 # a track outside this run is only asked about for the lead
+            sug = t.role["role"] if t.role else x.get("role_name", "UNCERTAIN")
+            why = ("role_q_changed" if t.role else "role_q_lead" if x["id"] in (bal.get("ambiguous") or [])
+                   or x["role"] in ("lead", "lead2") else "role_q_unsure")
+            out.append((t, sug, why))
+        return out
+
+    def _role_ask(self, gen, q):
+        """GUI question (never in the pool): one role per problematic track, prefilled with SMART's guess.
+        Continue = save the roles (one Undo step) and resume; Cancel = resume WITHOUT risky balance changes."""
+        d = Adw.AlertDialog(heading=tr("role_q_title"), body=tr("role_q_body"))
+        grp = Adw.PreferencesGroup()
+        rows = []
+        for t, sug, why in q:
+            row = Adw.ComboRow(title=os.path.basename(t.path), subtitle=tr(why),
+                               model=Gtk.StringList.new([tr("role_" + k) for k in RS.ROLE_NAMES]))
+            row.set_selected(RS.ROLE_NAMES.index(sug) if sug in RS.ROLE_NAMES else RS.ROLE_NAMES.index("UNCERTAIN"))
+            grp.add(row)
+            rows.append((t, row))
+        d.set_extra_child(grp)
+        d.add_response("cancel", tr("role_q_cancel"))
+        d.add_response("save", tr("role_q_save"))
+        d.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+        d.set_default_response("save")
+        d.set_close_response("cancel")
+        self._auto_status(tr("role_q_status"))
+
+        def resp(_d, r):
+            self._role_dlg = None
+            if r == "save":
+                self._role_answer(gen, {t: RS.ROLE_NAMES[row.get_selected()] for t, row in rows})
+            else:
+                self._role_answer(gen, None)
+        d.connect("response", resp)
+        self._role_dlg = d
+        self._role_rows = rows
+        d.present(self.win)
+
+    def _role_answer(self, gen, answers):
+        """Resume the SAME run: per-track results (Repair / Cleanup) are reused, only the balance is measured again."""
+        from ..engine.intel.auto import balance as BAL
+        pend = getattr(self, "_auto_pending", None)
+        if not pend or pend["gen"] != gen or gen != getattr(self, "_auto_gen", 0):
+            return
+        self._auto_pending = None
+        tracks, out, specs = pend["tracks"], pend["out"], pend["specs"]
+        if answers is None:                              # cancelled: nothing risky, roles untouched, report says why
+            bal = dict(pend["bal"], roles_unresolved=True)
+            L.log("SMART AUTO: pytanie o role anulowane – balans bez ryzykownych zmian", tag="smart")
+            return self._auto_after_balance(gen, tracks, out, self._bal_safe(bal), specs)
+        answers = {t: r for t, r in answers.items() if t in self.tracks}
+        if answers:
+            self.set_roles(answers)
+            self._role_sync()
+        L.log(f"SMART AUTO: role od użytkownika ({len(answers)}) – wznowienie od balansu", tag="smart")
+        live = {t for t, _sp in specs}
+        specs = [(t, sp) for t, sp in specs if t in self.tracks and t in live]
+        f = self.ex.submit(BAL.plan, [sp for _t, sp in specs], self.manual_roles())
+
+        def got(fu):
+            if gen != getattr(self, "_auto_gen", 0):
+                return False
+            try:
+                bal = fu.result()
+            except Exception as e:  # noqa: BLE001
+                bal = dict(error=str(e)[:200])
+            bal = dict(bal, roles_asked=sorted(os.path.basename(t.path) for t in answers))
+            self.set_role_hints(bal)
+            self._auto_after_balance(gen, tracks, out, bal, specs)    # never asks twice in one run
+            return False
+        f.add_done_callback(lambda fu: GLib.idle_add(got, fu))
+
+    @staticmethod
+    def _bal_safe(bal):
+        """Cancelled question: keep only cuts of tracks SMART is sure about AND whose lead is sure."""
+        if bal.get("lead_confidence") == "certain":
+            return bal
+        b = dict(bal, tracks=[dict(x, cut=0.0, rel_after=x.get("rel"), after=x.get("level"),
+                                   reason=x["reason"] if x["role"] in ("lead", "lead2") else "bal_skip_uncertain")
+                              for x in bal["tracks"]], nothing=True, reason="bal_r_lead_unsure")
+        return b
 
     def _auto_after_balance(self, gen, tracks, out, bal, specs):
         if self.auto_mode == "assisted":
@@ -1380,9 +1532,14 @@ class VocalPage(Gtk.Box):
             items.append(dict(id=f"p:{name}", info=True, text=tr("asp_preset_kept", p=tr("vp_" + t.preset))))
             groups.append(dict(title=name, subtitle=tr("asp_track_sub"), items=items))
         bal_items = []
+        if bal and not bal.get("error") and bal.get("lead_confidence") not in (None, "certain"):
+            bal_items_pre = [dict(id="bi:lead_unsure", info=True, text=tr("bal_r_lead_unsure"), why=tr("role_q_hint"))]
+        else:
+            bal_items_pre = []
+        bal_items.extend(bal_items_pre)
         if bal and not bal.get("error") and not bal.get("reason") == "bal_r_no_lead":
             for x in bal["tracks"]:
-                role = tr("bal_role_" + x["role"])
+                role = tr("bal_role_" + x["role"]) + (" · " + tr("role_src_user") if x.get("source") == "user" else "")
                 if x["role"] in ("lead", "lead2"):
                     bal_items.append(dict(id=f"bi:{x['name']}", info=True, text=f"{x['name']} – {role}",
                                           why=tr("bal_lead_ref", l=x["level"])))
@@ -1493,7 +1650,7 @@ class VocalPage(Gtk.Box):
                 return done()
             f.add_done_callback(lambda fu, got=got: GLib.idle_add(got, fu))
         if bal and not bal.get("error") and fixed:
-            fb = self.ex.submit(BAL.plan, [sp for _t, sp in specs], None, fixed)
+            fb = self.ex.submit(BAL.plan, [sp for _t, sp in specs], self.manual_roles(), fixed)
 
             def gotb(fu):
                 try:
@@ -2161,6 +2318,14 @@ class VocalPage(Gtk.Box):
                 self._quiet -= 1
             L.log(f"{os.path.basename(obj.path)}: cofnięto/ponowiono (preset -> {key})", tag="edit")
             return ("preset", obj, cur), "preset"
+        if kind == "role":                                              # user role of a track (1.1.0)
+            if obj not in self.tracks:
+                return None
+            cur = obj.role
+            obj.role = dict(old) if old else None
+            self._role_sync(obj)
+            L.log(f"{os.path.basename(obj.path)}: cofnięto/ponowiono (rola -> {(old or {}).get('role', '–')})", tag="edit")
+            return ("role", obj, dict(cur) if cur else None), "role"
         if kind not in self._VAL_ATTR or (obj is not self.backing and obj not in self._all()):
             return None                                                 # track removed – skip
         cur = getattr(obj, self._VAL_ATTR[kind])
@@ -2510,6 +2675,18 @@ class VocalPage(Gtk.Box):
         dd.set_selected(V.TRACK_ORDER.index(t.preset))
         dd.set_valign(Gtk.Align.CENTER)
         dd.connect("notify::selected", self._on_track_preset, t)
+        role_dd = Gtk.DropDown.new_from_strings([tr("role_" + k) for k in ROLE_UI])
+        role_dd.set_selected(ROLE_UI.index(t.role["role"]) if t.role else 0)
+        role_dd.set_valign(Gtk.Align.CENTER)
+        role_dd.connect("notify::selected", self._on_card_role, t)
+        role_dd.set_tooltip_text(tr("role_tip") + "\n" + self._role_state_text(t))
+        _role_css()
+        _role_dd_class(role_dd, t.role["role"] if t.role else "AUTO")
+        role_warn = Gtk.Button(icon_name="dialog-warning-symbolic", tooltip_text=tr("role_confirm"),
+                               valign=Gtk.Align.CENTER, visible=bool(t.role and t.role.get("state") != RS.OK))
+        role_warn.add_css_class("flat")
+        role_warn.add_css_class("warning")
+        role_warn.connect("clicked", lambda *_: self._role_confirm(t))
         mute = Gtk.ToggleButton(icon_name="audio-volume-muted-symbolic", tooltip_text=tr("mute"),
                                 active=t.mute, valign=Gtk.Align.CENTER)
         mute.add_css_class("flat")
@@ -2525,7 +2702,7 @@ class VocalPage(Gtk.Box):
                             tooltip_text=tr("auto_s_applied_tip"))
         auto_lb.add_css_class("caption")
         auto_lb.add_css_class("success")
-        for w in (badge, names, spin, auto_lb, dd, mute, lock, rm):
+        for w in (badge, names, spin, auto_lb, dd, role_dd, role_warn, mute, lock, rm):
             top.append(w)
         outer.append(top)
 
@@ -2585,7 +2762,7 @@ class VocalPage(Gtk.Box):
         outer.append(sl)
         outer.set_hexpand(True)
         row.append(outer)
-        t.w = dict(auto_lb=auto_lb, sub=sub, spin=spin, dd=dd, vol=vol, vol_v=vol_v, fx=fx, fx_v=fx_v, mute=mute, of=of,
+        t.w = dict(role_dd=role_dd, role_warn=role_warn, auto_lb=auto_lb, sub=sub, spin=spin, dd=dd, vol=vol, vol_v=vol_v, fx=fx, fx_v=fx_v, mute=mute, of=of,
                    of_spin=of_spin)
         self._label_values(t)
         self._fill_sub(t)
@@ -2613,12 +2790,16 @@ class VocalPage(Gtk.Box):
                 self.fs = 48000
         # 0.29: new files start WITHOUT a preset (no DSP) unless a tile was chosen this session
         new = [VTrack(p, self.album_preset if getattr(self, "_tile_chosen", False) else "raw") for p in paths]
+        got = self._adopt_orphan_roles(new)
         for p in paths:
             L.log(f"dodano ścieżkę {os.path.basename(p)}", tag="ui")
         self.tracks = sorted(self.tracks + new, key=lambda t: os.path.basename(t.path).lower())
         self._rebuild()
         for t in new:
-            self._render(t)
+            if getattr(t, "_restore_repair", False):
+                self._restore_repaired(t)
+            else:
+                self._render(t)
         self._update()
 
     def remove(self, t, undo=True):
@@ -2633,11 +2814,214 @@ class VocalPage(Gtk.Box):
         self._remix()
         self._update()
 
+    # ---------------------------------------------------------------- 1.1.0: pamięć ról wokali (API dla etapów 4–5)
+    def relink(self, paths):
+        """Missing-files dialog -> 'Locate files…': chosen files are added; one with the same content as a missing
+        track takes its track id, role and settings back. -> (recovered, chosen)."""
+        self._last_adopted = 0
+        self.add_files(list(paths))
+        return getattr(self, "_last_adopted", 0), len(paths)
+
+    def _adopt_orphan_roles(self, new):
+        """New tracks: a file with the SAME content as a remembered role of a missing track (moved / renamed on disk)
+        takes that role and track id back. Content hash only – never name, position or duration."""
+        orphans = getattr(self, "role_orphans", [])
+        used = {t.track_id for t in self.tracks}
+        got = 0
+        for t in new:
+            i = RS.match_orphan(orphans, t.path)
+            if i is None:
+                continue
+            o = orphans.pop(i)
+            if o["track_id"] not in used:
+                t.track_id = o["track_id"]
+            used.add(t.track_id)
+            t.role = RS.verify(dict(o["role"]), t.path)
+            e = o.get("entry")
+            if e:                                    # the same track: its preset and settings come back too
+                if e.get("preset") in V.TRACK_ORDER:
+                    t.preset = e["preset"]
+                self._track_settings(t, e)
+            got += 1
+            L.log(f"{os.path.basename(t.path)}: rola {o['role']['role']} odzyskana (ten sam plik, inne miejsce)", tag="project")
+        self._last_adopted = got
+        return got
+
+    # ---------------------------------------------------------------- 1.1.0 etap 4: wybór roli przy ścieżce
+    def _role_label(self, t):
+        """Pigułka roli na torze -> (tekst, styl). Rola użytkownika pełna, Auto przerywaną linią, ⚠ = do potwierdzenia."""
+        r = t.role
+        if r:
+            warn = r.get("state") != RS.OK
+            return (("⚠ " if warn else "") + tr("role_" + r["role"]), "warn" if warn else "user",
+                    ROLE_WARN_RGB if warn else ROLE_RGB[r["role"]])
+        h = getattr(self, "_role_hints", {}).get(t.track_id)
+        return (tr("role_pill_auto_s", r=tr("role_" + h)) if h else tr("role_pill_auto")), "auto", ROLE_RGB["AUTO"]
+
+    def _role_state_text(self, t):
+        r = t.role
+        if not r:
+            h = getattr(self, "_role_hints", {}).get(t.track_id)
+            return tr("role_st_auto_s", r=tr("role_" + h)) if h else tr("role_st_auto")
+        return tr({RS.OK: "role_st_user", RS.CHANGED: "role_st_changed"}.get(r.get("state"), "role_st_unverified"))
+
+    def _role_sync(self, t=None):
+        """Widok po zmianie roli (wybór, Undo/Redo, potwierdzenie): lista na karcie, ⚠, pigułka na torze."""
+        for o in ([t] if t is not None else list(self.tracks)):
+            w = getattr(o, "w", {}) or {}
+            dd = w.get("role_dd")
+            if dd is not None:
+                idx = ROLE_UI.index(o.role["role"]) if o.role else 0
+                if dd.get_selected() != idx:
+                    self._role_quiet = True
+                    try:
+                        dd.set_selected(idx)
+                    finally:
+                        self._role_quiet = False
+                dd.set_tooltip_text(tr("role_tip") + "\n" + self._role_state_text(o))
+                _role_dd_class(dd, o.role["role"] if o.role else "AUTO")
+            if w.get("role_warn") is not None:
+                w["role_warn"].set_visible(bool(o.role and o.role.get("state") != RS.OK))
+        self.timeline.queue_draw()
+
+    def _role_pick(self, t, key):
+        if t not in self.tracks:            # a role is metadata only – allowed while rendering / playing
+            return
+        role = None if key == "AUTO" else key
+        if role is None and t.role is None:
+            return
+        self.set_role(t, role)
+        self._role_sync(t)
+        self.win.toast(tr("role_cleared") if role is None else tr("role_set", r=tr("role_" + role)))
+
+    def _role_confirm(self, t):
+        """changed / unverified -> the user accepts the CURRENT audio for this role (new fingerprint, one Undo step)."""
+        if not t.role or t.role.get("state") == RS.OK:
+            return
+        self.set_role(t, t.role["role"])
+        self._role_sync(t)
+        self.win.toast(tr("role_confirmed", r=tr("role_" + t.role["role"])))
+
+    def _on_card_role(self, dd, _p, t):
+        if getattr(self, "_role_quiet", False):
+            return
+        self._role_pick(t, ROLE_UI[dd.get_selected()])
+
+    def _tl_role(self, t, rect):
+        """Pigułka roli przy torze: stan + lista ról (+ Potwierdź), jak lista presetów."""
+        pop = Gtk.Popover(has_arrow=True, position=Gtk.PositionType.RIGHT)   # opens beside the pill, never off-screen
+        pop.set_parent(self.timeline)
+        rx, ry, rw, rh = rect
+        r = Gdk.Rectangle()
+        r.x, r.y, r.width, r.height = int(rx), int(ry), int(rw), int(rh)
+        pop.set_pointing_to(r)
+        _preset_pop_css()
+        pop.add_css_class("pma-preset-pop")
+        keep = self._keep_scroll()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        st = Gtk.Label(label=self._role_state_text(t), wrap=True, max_width_chars=32, xalign=0)
+        st.add_css_class("dim-label")
+        st.set_margin_start(8)
+        st.set_margin_end(8)
+        box.append(st)
+        cur = t.role["role"] if t.role else "AUTO"
+        if t.role and t.role.get("state") != RS.OK:
+            cb = Gtk.Button(label=tr("role_confirm"))
+            cb.add_css_class("suggested-action")
+            cb.connect("clicked", lambda *_: (pop.popdown(), self._role_confirm(t)))
+            box.append(cb)
+        lb = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        for k in ROLE_UI:
+            row = Gtk.Box(spacing=6)
+            ic = Gtk.Image.new_from_icon_name("object-select-symbolic") if k == cur else Gtk.Image()
+            ic.set_pixel_size(12)
+            row.append(ic)
+            dot = Gtk.Label(label="●")
+            dot.add_css_class("role-dot-" + k.lower())
+            row.append(dot)
+            row.append(Gtk.Label(label=tr("role_" + k), xalign=0, hexpand=True))
+            lb.append(row)
+        _role_css()
+
+        def picked(_lb, rw_):
+            pop.popdown()
+            self._role_pick(t, ROLE_UI[rw_.get_index()])
+        lb.connect("row-activated", picked)
+        box.append(lb)
+        pop.set_child(box)
+        pop.connect("closed", lambda p: (keep(), GLib.idle_add(p.unparent), GLib.timeout_add(60, keep)))
+        pop.connect("map", lambda p: (keep(), GLib.timeout_add(60, keep)))
+        pop.popup()
+        self._role_pop = pop
+
+    def _keep_scroll(self):
+        """Closing a popover returns focus to the timeline and GTK scrolls the page to it – put the view back."""
+        adjs, w = [], self.timeline.get_parent()
+        while w is not None:
+            if isinstance(w, Gtk.Viewport) and w.get_scroll_to_focus():
+                w.set_scroll_to_focus(False)        # a click on the timeline must never jump the page
+            if isinstance(w, Gtk.ScrolledWindow):
+                for a in (w.get_vadjustment(), w.get_hadjustment()):
+                    adjs.append((a, a.get_value()))
+            w = w.get_parent()
+
+        def restore():
+            for a, val in adjs:
+                if abs(a.get_value() - val) > 0.5:
+                    a.set_value(val)
+            return False
+        return restore
+
+    def set_role_hints(self, bal):
+        """SMART's last recognised roles (shown as 'Auto: …' only – never stored, never a user decision)."""
+        if not bal or bal.get("error"):
+            return
+        from ..engine.intel.auto.balance import PUBLIC
+        ids = {t.track_id for t in self.tracks}
+        self._role_hints = {x["id"]: PUBLIC.get(x["role"], "UNCERTAIN") for x in bal.get("tracks", [])
+                            if x.get("id") in ids and x.get("source") != "user"}
+        self._role_sync()
+
+    def role_of(self, t):
+        """-> user role entry (dict: role, source, fp, state) or None. Never a SMART suggestion."""
+        return dict(t.role) if t.role else None
+
+    def set_roles(self, changes):
+        """User decision: {track: role name or None (= remove)} -> one Undo step. Returns how many changed."""
+        entries = []
+        for t, role in changes.items():
+            if t not in self.tracks:
+                continue
+            new = RS.make(role, t.path) if role else None
+            if role and new is None:
+                raise ValueError(f"unknown role {role!r}")
+            if (t.role or {}).get("role") == (new or {}).get("role") and (t.role or {}).get("state") == RS.OK:
+                continue
+            entries.append(("role", t, dict(t.role) if t.role else None))
+            t.role = new
+            L.log(f"{os.path.basename(t.path)}: rola -> {role or '–'}", tag="edit")
+        if entries:
+            self._push_undo(entries[0] if len(entries) == 1 else ("batch", tuple(entries), None))
+        return len(entries)
+
+    def set_role(self, t, role):
+        return self.set_roles({t: role})
+
+    def manual_roles(self):
+        """Confirmed + verified user roles for balance.plan: {track_id: role name}."""
+        out = {}
+        for t in self.tracks:
+            r = RS.engine_role(t.role)
+            if r:
+                out[t.track_id] = r
+        return out
+
     def clear(self):
         if self.busy:
             return
         self.handoff_slot = self.handoff_fp = None
         self.tracks = []
+        self.role_orphans = []
         self.fs = None
         self.backing = None
         self._bk_fill()
@@ -2791,7 +3175,7 @@ class VocalPage(Gtk.Box):
         """Pigułka presetu przy torze: lista presetów, wybór = to samo co lista na karcie ścieżki."""
         if "dd" not in getattr(t, "w", {}):
             return
-        pop = Gtk.Popover(has_arrow=True)
+        pop = Gtk.Popover(has_arrow=True, position=Gtk.PositionType.RIGHT)
         pop.set_parent(self.timeline)
         rx, ry, rw, rh = rect
         r = Gdk.Rectangle()
@@ -2799,6 +3183,7 @@ class VocalPage(Gtk.Box):
         pop.set_pointing_to(r)
         _preset_pop_css()
         pop.add_css_class("pma-preset-pop")
+        keep = self._keep_scroll()
         lb = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         for k in V.TRACK_ORDER:
             row = Gtk.Box(spacing=6)
@@ -2813,7 +3198,8 @@ class VocalPage(Gtk.Box):
             t.w["dd"].set_selected(rw_.get_index())       # -> _on_track_preset (render, undo jak z karty)
         lb.connect("row-activated", picked)
         pop.set_child(lb)
-        pop.connect("closed", lambda p: GLib.idle_add(p.unparent))
+        pop.connect("closed", lambda p: (keep(), GLib.idle_add(p.unparent), GLib.timeout_add(60, keep)))
+        pop.connect("map", lambda p: (keep(), GLib.timeout_add(60, keep)))
         pop.popup()
 
     def _on_track_preset(self, dd, _p, t):
@@ -3152,7 +3538,8 @@ class VocalPage(Gtk.Box):
         heights = dict(base=tl.base_h, focus=tl.focus_mode,
                        custom={t.path: tl.custom_h[id(t)] for t in self.tracks if id(t) in tl.custom_h})
         return dict(preset=self.album_preset, manual=dict(self.manual), heights=heights,
-                    tracks=[dict(path=t.path, preset=t.preset, volume_db=t.volume_db, fx=t.fx, mute=t.mute,
+                    role_orphans=[dict(o) for o in getattr(self, "role_orphans", [])],
+                    tracks=[dict(path=t.path, track_id=t.track_id, role=dict(t.role) if t.role else None, preset=t.preset, volume_db=t.volume_db, fx=t.fx, mute=t.mute,
                                  manual=dict(t.manual) if t.manual else None,
                                  offset_ms=t.offset_ms, ops=[list(op) for op in t.ops], repair=bool(t.repaired),
                                  smart_off=t.smart_off, vol_lock=bool(getattr(t, "vol_lock", False)),
@@ -3161,6 +3548,26 @@ class VocalPage(Gtk.Box):
                     backing=dict(path=b.path, volume_db=b.volume_db, mute=b.mute, in_mix=b.in_mix,
                                  offset_ms=b.offset_ms, ops=[list(op) for op in b.ops]) if b else None,
                     handoff=dict(slot=self.handoff_slot) if getattr(self, "handoff_slot", None) else None)
+
+    def _track_settings(self, t, it):
+        """A track's saved settings (project entry) -> the track. Shared by opening a project and by recovering
+        a moved file (same content) – so a recovered track is the same track, not a fresh one."""
+        t.volume_db = float(it.get("volume_db", 0.0))
+        t.fx = float(it.get("fx", V.get_preset(t.preset, self.manual).fx_default))
+        t.mute = bool(it.get("mute"))
+        if it.get("manual"):
+            t.manual = {**V.MANUAL_DEFAULT, **{k: v for k, v in it["manual"].items() if k in V.MANUAL_DEFAULT}}
+        t.offset_ms = float(it.get("offset_ms", 0.0))
+        t.ops = [list(op) for op in it.get("ops", []) if op and op[0] in ("silence", "paste", "scratch", "trim", "clean")]
+        t._restore_repair = bool(it.get("repair"))
+        t.smart_off = bool(it.get("smart_off"))
+        t.vol_lock = bool(it.get("vol_lock"))
+        for cd in it.get("clips", []):
+            if os.path.exists(cd.get("path", "")):
+                c = Clip(t, cd["path"], cd.get("preset") if cd.get("preset") in V.TRACK_ORDER else t.preset)
+                c.offset_ms = float(cd.get("offset_ms", 0.0))
+                c.ops = [list(op) for op in cd.get("ops", [])]
+                t.clips.append(c)
 
     def set_state(self, d, missing):
         if self.busy:
@@ -3179,6 +3586,16 @@ class VocalPage(Gtk.Box):
         self._tile_chosen = False          # opening a project is not a tile click: later new files start without preset
         items = [t for t in d.get("tracks", []) if os.path.exists(t.get("path", ""))]
         missing += [t.get("path", "?") for t in d.get("tracks", []) if not os.path.exists(t.get("path", ""))]
+        # 1.1.0: roles of tracks whose file is missing are kept (by content) – re-added same file gets them back
+        self.role_orphans = []
+        for o in list(d.get("role_orphans") or []) + [dict(track_id=t.get("track_id"), name=os.path.basename(t.get("path", "")),
+                                                          role=t.get("role"),
+                                                          entry={k: v for k, v in t.items() if k not in ("role", "track_id")})
+                                                     for t in d.get("tracks", []) if not os.path.exists(t.get("path", ""))]:
+            r = RS.clean((o or {}).get("role"))
+            if r and r.get("fp") and isinstance(o.get("track_id"), str):
+                self.role_orphans.append(dict(track_id=o["track_id"], name=str(o.get("name", "")), role=r,
+                                              entry=o.get("entry") if isinstance(o.get("entry"), dict) else None))
         bk = d.get("backing")
         if bk and os.path.exists(bk.get("path", "")):
             self.set_backing(bk["path"], float(bk.get("volume_db", 0)), bool(bk.get("mute")), bool(bk.get("in_mix")),
@@ -3196,24 +3613,16 @@ class VocalPage(Gtk.Box):
             except Exception:  # noqa: BLE001
                 self.fs = 48000
         new = []
+        used_ids = set()
         for it in items:
             t = VTrack(it["path"], it.get("preset") if it.get("preset") in V.TRACK_ORDER else key)
-            t.volume_db = float(it.get("volume_db", 0.0))
-            t.fx = float(it.get("fx", V.get_preset(t.preset, self.manual).fx_default))
-            t.mute = bool(it.get("mute"))
-            if it.get("manual"):
-                t.manual = {**V.MANUAL_DEFAULT, **{k: v for k, v in it["manual"].items() if k in V.MANUAL_DEFAULT}}
-            t.offset_ms = float(it.get("offset_ms", 0.0))
-            t.ops = [list(op) for op in it.get("ops", []) if op and op[0] in ("silence", "paste", "scratch", "trim", "clean")]
-            t._restore_repair = bool(it.get("repair"))
-            t.smart_off = bool(it.get("smart_off"))
-            t.vol_lock = bool(it.get("vol_lock"))
-            for cd in it.get("clips", []):
-                if os.path.exists(cd.get("path", "")):
-                    c = Clip(t, cd["path"], cd.get("preset") if cd.get("preset") in V.TRACK_ORDER else t.preset)
-                    c.offset_ms = float(cd.get("offset_ms", 0.0))
-                    c.ops = [list(op) for op in cd.get("ops", [])]
-                    t.clips.append(c)
+            self._track_settings(t, it)
+            tid = it.get("track_id")
+            if isinstance(tid, str) and tid and tid not in used_ids:      # old project / duplicate -> fresh id (kept)
+                t.track_id = tid
+            used_ids.add(t.track_id)
+            r = RS.clean(it.get("role"))
+            t.role = RS.verify(r, t.path) if r else None                # never dropped; changed file -> "changed"
             new.append(t)
         self.tracks = sorted(new, key=lambda t: os.path.basename(t.path).lower())[:MAX_TRACKS]
         hd = d.get("heights") or {}

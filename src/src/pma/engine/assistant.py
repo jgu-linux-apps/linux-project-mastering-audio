@@ -109,7 +109,7 @@ def assess(s):
 # ---------------------------------------------------------------- 0.29 stage 8: Smart Assistant ★ context
 # Every line says WHY (args carry the measured values); nothing is invented: a value that was not measured is not
 # mentioned. Actions only open / run an existing feature in the mode the user chose – MANUAL gets information only.
-ROLE_KEYS = ("lead", "lead2", "double", "adlib", "backing", "unknown")
+ROLE_KEYS = ("lead", "lead2", "double", "chorus", "adlib", "backing", "unknown")
 
 
 def _vocal_context(s, voc, out):
@@ -124,9 +124,13 @@ def _vocal_context(s, voc, out):
     if bal and bal.get("tracks"):
         by = {}
         for t in bal["tracks"]:
-            by.setdefault(t["role"] if t.get("certain") or t["role"] in ("lead", "lead2") else "unknown", []).append(t["name"])
+            by.setdefault(t["role"] if t.get("certain") else "unknown", []).append(t["name"])
         parts = {k: ", ".join(by[k][:3]) + (f" +{len(by[k]) - 3}" if len(by[k]) > 3 else "") for k in ROLE_KEYS if k in by}
         out.append(_rec("as_v_roles", "info", "vocal", None, roles_list=list(parts.items())))
+        if bal.get("lead_confidence") not in (None, "certain"):    # a guess is never shown as a recognition
+            names = [t["name"] for t in bal["tracks"] if t.get("id") in set(bal.get("needs_confirm") or [])
+                     | set(bal.get("ambiguous") or []) | set(bal.get("leads") or [])] or [t["name"] for t in bal["tracks"]]
+            out.append(_rec("as_v_lead_unsure", "todo", "vocal", None, names=", ".join(names[:4])))
         loud = [t for t in bal["tracks"] if t.get("certain") and t["role"] in ("adlib", "backing") and t.get("cut", 0) > 0
                 and t.get("reason") == "bal_cut"]
         if loud and not s.get("vocal_auto_done"):

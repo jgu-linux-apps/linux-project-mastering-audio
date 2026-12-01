@@ -38,6 +38,8 @@ class Timeline(AlbumChart):
         self.on_mute, self.on_solo = on_mute, on_solo
         self.on_preset = None            # (obiekt ścieżki, prostokąt pigułki) – zmiana presetu przy torze
         self.preset_label = None         # obiekt -> nazwa presetu (None = bez pigułki)
+        self.on_role = None              # 1.1.0: (obiekt ścieżki, prostokąt pigułki) – rola wokalu przy torze
+        self.role_label = None           # obiekt -> (tekst, styl "auto" | "user" | "warn"); None = bez pigułki
         self.on_trim = None              # (ścieżka, od, do) – przycięcie klipu za krawędź
         self.base_h, self.focus_mode, self.custom_h = 80, False, {}   # wysokości torów (px)
         self.on_heights = None
@@ -214,7 +216,49 @@ class Timeline(AlbumChart):
         if LH < 52:
             return None
         kx, _ky = self._knob_xy(i)
-        return 6, min(y + LH / 2 + 18, y + LH - 18), kx - KNOB_R - 12, 15
+        w = kx - KNOB_R - 12
+        if self.role_label and LH < 72:                  # niski tor: rola dzieli wiersz z presetem (po równo)
+            w = (w - 4) / 2
+        return 6, min(y + LH / 2 + 18, y + LH - 18), w, 15
+
+    def _role_rect(self, i):
+        """Rola wokalu: nad nazwą toru (tor ≥ 72 px) albo obok presetu (niższy tor)."""
+        y, LH = self._row_y(i), self._h(i)
+        if LH < 52 or not self.role_label:
+            return None
+        kx, _ky = self._knob_xy(i)
+        full = kx - KNOB_R - 12
+        if LH >= 72:
+            return 6, y + 7, full, 15                       # same size as the preset pill (1.1.0 makieta 2)
+        px, py, pw, ph = self._preset_rect(i)
+        return px + pw + 4, py, full - pw - 4, ph
+
+    def _role_hit(self, x, y):
+        lane = self._lane_at(y)
+        if not lane or lane.kind != "vocal" or not self.role_label or not hasattr(lane.obj, "track_id"):
+            return None
+        r = self._role_rect(self.lanes.index(lane))
+        return (lane, r) if r and r[0] <= x <= r[0] + r[2] and r[1] - 1 <= y <= r[1] + r[3] + 1 else None
+
+    def _lane_rgb(self, lane):
+        """Vocal lane (and its pasted clips) in the colour of its role pill, so the timeline reads at a glance;
+        everything else keeps the theme colour. Light mode darkens it for the wave (see the caller)."""
+        track = getattr(lane.obj, "parent", None) or lane.obj      # a pasted clip -> its track
+        if lane.kind == "vocal" and self.role_label and hasattr(track, "track_id"):
+            lab = self.role_label(track)
+            if len(lab) > 2:
+                return tuple(lab[2])
+        return self._colors(lane.kind)
+
+    def _role_draw(self, cr, i, lane):
+        if lane.kind != "vocal" or not self.role_label or not hasattr(lane.obj, "track_id"):
+            return
+        r = self._role_rect(i)
+        if not r:
+            return
+        lab = self.role_label(lane.obj)
+        col = lab[2] if len(lab) > 2 else themes.palette()["after"][0][:3]     # colour of the role
+        self._chip(cr, r, col, lab[0])
 
     def _preset_hit(self, x, y):
         lane = self._lane_at(y)
@@ -230,18 +274,46 @@ class Timeline(AlbumChart):
         r = self._preset_rect(i)
         if not r:
             return
+        dark = Adw.StyleManager.get_default().get_dark()
+        fill = (0.24, 0.26, 0.32) if dark else (1.0, 1.0, 1.0)      # white chip / graphite in dark mode
+        self._chip(cr, r, fill, self.preset_label(lane.obj), None if dark else (0.62, 0.65, 0.72))
+
+    @staticmethod
+    def _ink(rgb):
+        """Readable text on a filled chip: black on light colours, white on dark ones (WCAG relative luminance)."""
+        f = lambda v: v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+        lum = 0.2126 * f(rgb[0]) + 0.7152 * f(rgb[1]) + 0.0722 * f(rgb[2])
+        return (0.08, 0.08, 0.10) if lum > 0.30 else (1.0, 1.0, 1.0)
+
+    def _chip(self, cr, r, fill, txt, border=None):
+        """One look for the preset and the role pill: same size, full fill, square-ish corners, bold readable text."""
         rx, ry, rw, rh = r
-        pal = themes.palette()
-        cr.set_source_rgba(*pal["after"][0][:3], 0.18)
-        self._bar(cr, rx, ry + rh, ry, rw, 7)
-        cr.set_source_rgba(*pal["after"][0][:3], 0.7)
-        cr.set_line_width(1)
-        self._bar(cr, rx + 0.5, ry + rh - 0.5, ry + 0.5, rw - 1, 7, fill=False)
-        cr.stroke()
-        txt = self.preset_label(lane.obj)
-        n = max(4, int((rw - 18) / 5.6))
-        self._text(cr, rx + 6, ry + rh - 4, (txt[:n - 1] + "…") if len(txt) > n else txt, 9, "left", 0.9)
-        self._text(cr, rx + rw - 5, ry + rh - 4, "▾", 9, "right", 0.8)
+        rad = 3
+        cr.new_path()
+        cr.arc(rx + rw - rad, ry + rad, rad, -1.5708, 0)
+        cr.arc(rx + rw - rad, ry + rh - rad, rad, 0, 1.5708)
+        cr.arc(rx + rad, ry + rh - rad, rad, 1.5708, 3.1416)
+        cr.arc(rx + rad, ry + rad, rad, 3.1416, 4.7124)
+        cr.close_path()
+        cr.set_source_rgb(*fill)
+        if border:
+            cr.fill_preserve()
+            cr.set_source_rgb(*border)
+            cr.set_line_width(1)
+            cr.stroke()
+        else:
+            cr.fill()
+        ink = self._ink(fill)
+        n = max(4, int((rw - 18) / 5.9))
+        self._text(cr, rx + 6, ry + rh - 4, (txt[:n - 1] + "…") if len(txt) > n else txt, 9, "left", 1.0, bold=True, rgb=ink)
+        cx, cy = rx + rw - 8, ry + rh / 2
+        cr.new_path()
+        cr.move_to(cx - 3.5, cy - 1.8)
+        cr.line_to(cx + 3.5, cy - 1.8)
+        cr.line_to(cx, cy + 2.5)
+        cr.close_path()
+        cr.set_source_rgb(*ink)
+        cr.fill()
 
     def _btn_hit(self, x, y, rect, attr):
         lane = self._lane_at(y)
@@ -367,6 +439,11 @@ class Timeline(AlbumChart):
             if self.on_preset:
                 self.on_preset(pr[0].obj, pr[1])
             return
+        rr_ = self._role_hit(x, y)
+        if rr_:
+            if self.on_role:
+                self.on_role(rr_[0].obj, rr_[1])
+            return
         solo = self._solo_hit(x, y)
         if solo:
             if self.on_solo:
@@ -415,7 +492,7 @@ class Timeline(AlbumChart):
         # klik (bez przeciągania) na torze przestawia kursor odtwarzania – jak w Audacity
         self._press = (x, y) if (x >= LABEL_W and y >= RULER_H and g.get_current_button() == 1
                                  and not self._knob_hit(x, y) and not self._mute_hit(x, y)
-                                 and not self._solo_hit(x, y) and not self._preset_hit(x, y)) else None
+                                 and not self._solo_hit(x, y) and not self._preset_hit(x, y) and not self._role_hit(x, y)) else None
         edge_row = self._row_edge(y) if g.get_current_button() == 1 else None
         if edge_row is not None:                                  # dolna krawędź toru: zmiana wysokości
             self._row_drag = (edge_row, self._h(edge_row))
@@ -424,7 +501,7 @@ class Timeline(AlbumChart):
         if y < RULER_H:
             return
         btn = g.get_current_button()
-        if self._mute_hit(x, y) or self._solo_hit(x, y) or self._preset_hit(x, y):
+        if self._mute_hit(x, y) or self._solo_hit(x, y) or self._preset_hit(x, y) or self._role_hit(x, y):
             return
         lane = self._knob_hit(x, y) if btn == 1 else self._lane_at(y) if btn == 2 else None
         if btn != 1:
@@ -577,7 +654,7 @@ class Timeline(AlbumChart):
             name = "ew-resize"
         if self._knob_hit(x, y) or self._knob or self._row_edge(y) is not None or self._row_drag:
             name = "ns-resize"
-        if self._mute_hit(x, y) or self._solo_hit(x, y) or self._preset_hit(x, y):
+        if self._mute_hit(x, y) or self._solo_hit(x, y) or self._preset_hit(x, y) or self._role_hit(x, y):
             name = "pointer"
         if self.tool == "select" and y >= RULER_H and x >= LABEL_W:
             name = "text"
@@ -731,7 +808,11 @@ class Timeline(AlbumChart):
         """Wszystko, od czego zależy warstwa fal i opisów (bez kursora odtwarzania i zaznaczenia)."""
         lanes = tuple((id(ln.obj), id(ln.peaks), ln.duration, ln.name, ln.obj.offset_ms, self._extent(ln),
                        getattr(ln.obj, "volume_db", 0), getattr(ln.obj, "mute", False),
-                       getattr(ln.obj, "solo", False), ln.obj is self.selected) for ln in self.lanes + self.clips)
+                       getattr(ln.obj, "solo", False), ln.obj is self.selected,
+                       # pills are part of the static layer: their text / colour must invalidate it (1.1.0)
+                       self.preset_label(ln.obj) if self.preset_label and ln.kind == "vocal" and getattr(ln.obj, "preset", None) else None,
+                       tuple(self.role_label(ln.obj)) if self.role_label and ln.kind == "vocal" and hasattr(ln.obj, "track_id") else None)
+                      for ln in self.lanes + self.clips)
         return (w, h, self._win(), lanes, tuple(self._h(i) for i in range(len(self.lanes))), themes.CURRENT, Adw.StyleManager.get_default().get_dark(),
                 self.get_scale_factor(), str(self.get_color()))
 
@@ -775,6 +856,7 @@ class Timeline(AlbumChart):
             self._text(cr, 6, y + LH / 2 - 2, lane.name[:22], 10, "left", 0.9 if sel else 0.75, bold=sel)
             self._knob_draw(cr, i, lane)
             self._preset_draw(cr, i, lane)
+            self._role_draw(cr, i, lane)
             off = lane.obj.offset_ms
             self._text(cr, w - 6, y + LH / 2 + 4, _minus(f"{off:+.0f} ms") if abs(off) >= 0.5 else "0 ms", 10,
                        "right", 0.9 if abs(off) >= 0.5 else 0.5)
@@ -786,7 +868,7 @@ class Timeline(AlbumChart):
                 off = lane.obj.offset_ms
                 if not lane.duration:
                     continue
-                rgb = self._colors(lane.kind)
+                rgb = self._lane_rgb(lane)
                 light = not Adw.StyleManager.get_default().get_dark()
                 ink = tuple(c * 0.55 for c in rgb) if light else rgb      # jasny tryb: ciemniejsza fala i obrys
                 ext_s, ext_e = self._extent(lane)

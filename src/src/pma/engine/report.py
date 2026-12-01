@@ -999,7 +999,10 @@ def vocal_balance(bal, applied, tr, decided=None):
         return finish(r, tr, scored=False)
     dg, acts, res = [], [], []
     for x in bal["tracks"]:
-        role = tr("bal_role_" + x["role"]) + ("" if x["certain"] else " (" + tr("bal_uncertain") + ")")
+        conf = x.get("confidence") or ("certain" if x["certain"] else "uncertain")
+        src = x.get("source") == "user"
+        role = tr("bal_role_" + x["role"]) + (" · " + tr("role_src_user") if src else
+                                               "" if conf == "certain" else " (" + tr("bal_conf_" + conf) + ")")
         dg.append(dict(label=f"{x['name']} – {role}", state="good" if x["certain"] else "light",
                        note=auto_reason(x["why"], tr)))
         if x["role"] in ("lead", "lead2"):
@@ -1012,7 +1015,11 @@ def vocal_balance(bal, applied, tr, decided=None):
             why = x["reason"]
             if decided is not None and f"b:{x['name']}" not in decided and why == "bal_cut":
                 why = "bal_rejected"
-            acts.append(dict(text=f"{x['name']}: {auto_reason(why, tr)}", kind="kept"))
+            if x.get("cut", 0) > 0:                   # planned, but not executed: say so (plan ≠ execution)
+                acts.append(dict(text=tr("bal_planned_not", n=x["name"], c=f"{x['cut']:.1f}", why=auto_reason(why, tr)),
+                                 kind="kept"))
+            else:
+                acts.append(dict(text=f"{x['name']}: {auto_reason(why, tr)}", kind="kept"))
         if "rel" in x:
             res.append(dict(label=x["name"], before=f"{x['rel']:+.1f} dB", after=f"{(x['rel'] - c):+.1f} dB"))
     if bal.get("group_before") is not None:
@@ -1021,7 +1028,14 @@ def vocal_balance(bal, applied, tr, decided=None):
     r.update(diagnostics=dg, actions=acts, result=res, result_heads=(tr("bal_rh_before"), tr("bal_rh_after")),
              heads=dict(found="bal_h_roles"))
     any_cut = any(v > 0 for v in applied.values())
-    if bal.get("reason") == "bal_r_no_lead":
+    if bal.get("roles_asked"):
+        dg.insert(0, dict(label=tr("bal_asked", names=", ".join(bal["roles_asked"])), state="good", note=""))
+    lead_unsure = bal.get("lead_confidence") not in (None, "certain")
+    if bal.get("roles_unresolved") and not any_cut:
+        rec = dict(level="attention", text=tr("bal_r_unresolved"))
+    elif lead_unsure and not any_cut:              # NOT "nothing to change": SMART held back because it is unsure
+        rec = dict(level="attention", text=tr("bal_r_lead_unsure"))
+    elif bal.get("reason") == "bal_r_no_lead":
         rec = dict(level="ok", text=tr("bal_r_no_lead"))
     elif not any_cut:
         rec = dict(level="ok", text=tr("bal_r_nothing"))
@@ -1031,7 +1045,7 @@ def vocal_balance(bal, applied, tr, decided=None):
         rec = dict(level="attention", text=tr("bal_r_partial"))
     r["recommendation"] = rec
     r["verdict"] = tr("bal_verdict", l=bal.get("lead_level"))
-    r["tech"] = [f"{x['name']}: role {x['role']} certain={x['certain']} level {x['level']} cov {x.get('coverage')} cut {applied.get(x['name'], 0)}"
+    r["tech"] = [f"{x['name']}: role {x['role']} {x.get('confidence', '')} {x.get('source', '')} certain={x['certain']} level {x['level']} cov {x.get('coverage')} cut {applied.get(x['name'], 0)}"
                  for x in bal["tracks"]] + [f"group {bal.get('group_before')} -> {bal.get('group_after')}"]
     return finish(r, tr, scored=False)
 
