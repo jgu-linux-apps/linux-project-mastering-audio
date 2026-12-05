@@ -721,6 +721,7 @@ S["pl"].update({
     'tl_undone_offset': 'Cofnięto przesunięcie ścieżki',
     'tl_undone_volume': 'Cofnięto zmianę głośności', 'tl_undone_preset': 'Cofnięto zmianę presetu',
     'tl_undone_role': 'Cofnięto zmianę roli ścieżki',
+    'tl_undone_vfx': 'Cofnięto zmianę efektu wokalu',
     'role_q_title': 'Ustal role wokali', 'role_q_body': 'Nie jestem pewien roli tych ścieżek. Wskaż główny wokal (może ich być kilka) i role pozostałych, aby bezpiecznie dokończyć balans. Zapamiętam to w projekcie.',
     'role_q_save': 'Zapisz role i kontynuuj', 'role_q_cancel': 'Pomiń – bez ryzykownych zmian',
     'role_q_lead': 'nie wiadomo, czy to główny wokal', 'role_q_unsure': 'SMART nie jest pewny tej roli',
@@ -751,6 +752,7 @@ S["en"].update({
     'tl_undone_offset': 'Track move undone',
     'tl_undone_volume': 'Volume change undone', 'tl_undone_preset': 'Preset change undone',
     'tl_undone_role': 'Track role change undone',
+    'tl_undone_vfx': 'Vocal effect change undone',
     'role_q_title': 'Set the vocal roles', 'role_q_body': 'I am not sure about the role of these tracks. Point out the lead vocal (there may be several) and the roles of the others to finish the balance safely. I will remember it in the project.',
     'role_q_save': 'Save roles and continue', 'role_q_cancel': 'Skip – no risky changes',
     'role_q_lead': 'unclear whether this is the lead vocal', 'role_q_unsure': 'SMART is not sure about this role',
@@ -1920,13 +1922,13 @@ S["en"].update({'rp_job_analyze': 'SMART: analyzing vocals {d} of {n}', 'rp_job_
                 'rp_job_report': 'SMART report: {d} of {n}', 'rp_still': 'SMART is still working: {d} of {n} – progress in the bottom bar'})
 # 0.27 Redo
 S["pl"].update({'tl_redo': 'Ponów', 'tl_nothing_redo': 'Nie ma czego ponowić', 'tl_redone_ops': 'Ponowiono edycję',
-                'tl_redone_offset': 'Ponowiono przesunięcie ścieżki', 'tl_redone_volume': 'Ponowiono zmianę głośności', 'tl_redone_preset': 'Ponowiono zmianę presetu', 'tl_redone_role': 'Ponowiono zmianę roli ścieżki',
+                'tl_redone_offset': 'Ponowiono przesunięcie ścieżki', 'tl_redone_volume': 'Ponowiono zmianę głośności', 'tl_redone_preset': 'Ponowiono zmianę presetu', 'tl_redone_role': 'Ponowiono zmianę roli ścieżki', 'tl_redone_vfx': 'Ponowiono zmianę efektu wokalu',
                 'tl_redone_mute': 'Ponowiono wyciszenie', 'tl_redone_solo': 'Ponowiono solo',
                 'tl_redone_fx': 'Ponowiono zmianę pogłosu / echa', 'tl_redone_track_add': 'Ponowiono dodanie ścieżki',
                 'tl_redone_track_del': 'Ponowiono usunięcie ścieżki', 'tl_redone_repair': 'Ponowiono naprawę (Smart Repair)',
                 'tl_redone_smart_off': 'Ponowiono zmianę SMART'})
 S["en"].update({'tl_redo': 'Redo', 'tl_nothing_redo': 'Nothing to redo', 'tl_redone_ops': 'Edit redone',
-                'tl_redone_offset': 'Track move redone', 'tl_redone_volume': 'Volume change redone', 'tl_redone_preset': 'Preset change redone', 'tl_redone_role': 'Track role change redone',
+                'tl_redone_offset': 'Track move redone', 'tl_redone_volume': 'Volume change redone', 'tl_redone_preset': 'Preset change redone', 'tl_redone_role': 'Track role change redone', 'tl_redone_vfx': 'Vocal effect change redone',
                 'tl_redone_mute': 'Mute redone', 'tl_redone_solo': 'Solo redone',
                 'tl_redone_fx': 'Reverb / echo change redone', 'tl_redone_track_add': 'Track addition redone',
                 'tl_redone_track_del': 'Track deletion redone', 'tl_redone_repair': 'Repair redone (Smart Repair)',
@@ -2867,3 +2869,16 @@ S["en"].update({
     'as_a_pre_warn': 'Last pre-export check: {n} warnings to decide.',
     'as_a_auto': '{mode} mode: you can run the album analysis – you still start the export yourself.',
 })
+
+S["pl"].update({'vfx_menu': 'Efekty wokalne', 'vfx_echo': 'Echo / Delay', 'vfx_reverb': 'Pogłos (Reverb)', 'vfx_telephone': 'Telefon / Radio', 'vfx_distortion': 'Przester / Nasycenie', 'vfx_tape_echo': 'Echo taśmowe', 'vfx_reverse_reverb': 'Odwrócony pogłos', 'vfx_lofi': 'Lo-Fi', 'vfx_pitch': 'Zmiana wysokości', 'vfx_doubler': 'Dubler', 'vfx_stutter': 'Stutter / Glitch', 'vfx_echo_d': 'Powtórzenia za zaznaczeniem – np. ostatnie słowo linijki', 'vfx_reverb_d': 'Przestrzeń z naturalnym ogonem', 'vfx_telephone_d': 'Wąskie pasmo jak w słuchawce lub radiu', 'vfx_distortion_d': 'Ciepłe nasycenie aż do przesteru', 'vfx_tape_echo_d': 'Ciemniejsze, falujące echo jak z taśmy', 'vfx_reverse_reverb_d': 'Pogłos narastający PRZED słowem', 'vfx_lofi_d': 'Mniej bitów i niższe próbkowanie', 'vfx_pitch_d': 'Wyżej / niżej o półtony, ta sama długość', 'vfx_doubler_d': 'Dodatkowe głosy: szerzej i grubiej', 'vfx_stutter_d': 'Powtarzany kawałek zaznaczenia (wymaga zaznaczenia)', 'vfx_whole': 'cały wokal', 'vfx_off': 'wyłączony', 'vfx_apply': 'Zastosuj', 'vfx_preview': 'Odsłuchaj (podgląd)', 'vfx_scope_sel': 'Zaznaczenie: {n} ścieżek/klipów, {d} s', 'vfx_scope_whole': 'Cały wokal: {name}', 'vfx_prev_first': 'podgląd: pierwsza ścieżka', 'vfx_need_sel': 'Zaznacz fragment wokalu na osi czasu (narzędzie Zaznacz)', 'vfx_need_track': 'Zaznacz fragment albo wybierz ścieżkę wokalu', 'vfx_not_ready': 'Ścieżka jeszcze się przetwarza', 'vfx_p_time_ms': 'Czas', 'vfx_p_feedback': 'Powtórzenia', 'vfx_p_tone_hz': 'Barwa', 'vfx_p_mix': 'Ilość (wet/dry)', 'vfx_p_wow': 'Falowanie', 'vfx_p_drive': 'Nasycenie', 'vfx_p_size_s': 'Długość', 'vfx_p_predelay_ms': 'Predelay', 'vfx_p_damp_hz': 'Tłumienie', 'vfx_p_bits': 'Bity', 'vfx_p_rate_hz': 'Próbkowanie', 'vfx_p_semitones': 'Półtony', 'vfx_p_voices': 'Głosy', 'vfx_p_detune_cents': 'Rozstrojenie', 'vfx_p_delay_ms': 'Opóźnienie', 'vfx_p_width': 'Szerokość', 'vfx_p_slice_ms': 'Kawałek', 'vfx_p_repeats': 'Powtórzeń', 'vfx_p_gate': 'Bramka', 'vfx_p_low_hz': 'Dół pasma', 'vfx_p_high_hz': 'Góra pasma', 'vfx_p_pingpong': 'Ping-pong (lewo / prawo)', 'vfx_p_duck': 'Przycisz pogłos/echo presetu', 'vfx_p_duck_d': 'W tym miejscu, żeby echo presetu (np. RAP) się nie dublowało', 'vfx_on': 'Efekt włączony', 'vfx_remove': 'Usuń efekt', 'vfx_this': 'Efekty na tej ścieżce ({n})', 'vfx_edited': 'Efekt zmieniony', 'vfx_nochange': 'Bez zmian', 'vfx_added': '{name}: dodano ({n}×)', 'vfx_removed': 'Efekt usunięty'})
+S["en"].update({'vfx_menu': 'Vocal effects', 'vfx_echo': 'Echo / Delay', 'vfx_reverb': 'Reverb', 'vfx_telephone': 'Telephone / Radio', 'vfx_distortion': 'Distortion / Saturation', 'vfx_tape_echo': 'Tape echo', 'vfx_reverse_reverb': 'Reverse reverb', 'vfx_lofi': 'Lo-Fi', 'vfx_pitch': 'Pitch shifter', 'vfx_doubler': 'Doubler', 'vfx_stutter': 'Stutter / Glitch', 'vfx_echo_d': 'Repeats after the selection – e.g. the last word of a line', 'vfx_reverb_d': 'Space with a natural tail', 'vfx_telephone_d': 'Narrow band like a phone or radio', 'vfx_distortion_d': 'Warm saturation up to distortion', 'vfx_tape_echo_d': 'Darker, wobbly echo like tape', 'vfx_reverse_reverb_d': 'Reverb swelling BEFORE the word', 'vfx_lofi_d': 'Fewer bits, lower sample rate', 'vfx_pitch_d': 'Up / down in semitones, same length', 'vfx_doubler_d': 'Extra voices: wider and thicker', 'vfx_stutter_d': 'Repeated slice of the selection (needs a selection)', 'vfx_whole': 'whole vocal', 'vfx_off': 'off', 'vfx_apply': 'Apply', 'vfx_preview': 'Listen (preview)', 'vfx_scope_sel': 'Selection: {n} tracks/clips, {d} s', 'vfx_scope_whole': 'Whole vocal: {name}', 'vfx_prev_first': 'preview: first track', 'vfx_need_sel': 'Select a part of a vocal on the timeline (Select tool)', 'vfx_need_track': 'Select a part or pick a vocal track', 'vfx_not_ready': 'The track is still being processed', 'vfx_p_time_ms': 'Time', 'vfx_p_feedback': 'Feedback', 'vfx_p_tone_hz': 'Tone', 'vfx_p_mix': 'Amount (wet/dry)', 'vfx_p_wow': 'Wow', 'vfx_p_drive': 'Drive', 'vfx_p_size_s': 'Size', 'vfx_p_predelay_ms': 'Predelay', 'vfx_p_damp_hz': 'Damping', 'vfx_p_bits': 'Bits', 'vfx_p_rate_hz': 'Sample rate', 'vfx_p_semitones': 'Semitones', 'vfx_p_voices': 'Voices', 'vfx_p_detune_cents': 'Detune', 'vfx_p_delay_ms': 'Delay', 'vfx_p_width': 'Width', 'vfx_p_slice_ms': 'Slice', 'vfx_p_repeats': 'Repeats', 'vfx_p_gate': 'Gate', 'vfx_p_low_hz': 'Band low', 'vfx_p_high_hz': 'Band high', 'vfx_p_pingpong': 'Ping-pong (left / right)', 'vfx_p_duck': 'Lower the preset reverb/echo', 'vfx_p_duck_d': 'Here, so the preset echo (e.g. RAP) is not doubled', 'vfx_on': 'Effect on', 'vfx_remove': 'Remove effect', 'vfx_this': 'Effects on this track ({n})', 'vfx_edited': 'Effect changed', 'vfx_nochange': 'No change', 'vfx_added': '{name}: added ({n}×)', 'vfx_removed': 'Effect removed'})
+
+S["pl"]['vp_opening_n'] = 'Otwieram projekt… ({n})'
+S["en"]['vp_opening_n'] = 'Opening the project… ({n})'
+
+S["pl"].update({'bal_capped': '{n}: osiągnięto limit bezpieczeństwa – do celu potrzeba {need} dB, zastosowano {c} dB (łącznie automatycznie {tot} z 12 dB)',
+                'bal_r_capped': 'Osiągnięto limit bezpieczeństwa (12 dB łącznego automatycznego ściszenia) – cel nie został w pełni osiągnięty. Dalszą zmianę zrób ręcznie, jeśli chcesz.',
+                'bal_cap_reached': 'limit 12 dB automatycznego ściszenia już wykorzystany – SMART nie ścisza dalej'})
+S["en"].update({'bal_capped': '{n}: safety limit reached – the target needs {need} dB, applied {c} dB ({tot} of 12 dB automatic lowering in total)',
+                'bal_r_capped': 'Safety limit reached (12 dB of automatic lowering in total) – the target was not fully reached. Lower it further by hand if you want.',
+                'bal_cap_reached': 'the 12 dB automatic lowering limit is already used – SMART lowers no further'})

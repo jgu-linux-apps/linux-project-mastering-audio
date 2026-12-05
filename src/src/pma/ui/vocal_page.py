@@ -16,6 +16,7 @@ from ..engine import cleanup as CL  # noqa: E402
 from ..engine import roles_store as RS  # noqa: E402
 from ..engine import scratch as SC  # noqa: E402
 from ..engine import vocal as V  # noqa: E402
+from ..engine import vfx as VFX  # noqa: E402
 from ..i18n import count, num, plural, tr  # noqa: E402
 from . import common as C  # noqa: E402
 from .. import i18n  # noqa: E402
@@ -73,6 +74,7 @@ class VTrack:
         self.clips = []                     # osobne klipy (wklejki) na torze tej ścieżki
         self.track_id = RS.new_id()         # 1.1.0: stała tożsamość ścieżki (nie pozycja, nie nazwa)
         self.role = None                    # 1.1.0: rola potwierdzona przez użytkownika (roles_store), None = brak
+        self.smart_cut = 0.0                # 1.2.0: łączne automatyczne ściszenie przez SMART (limit 12 dB łącznie)
         self.dry = self.wet = None          # pliki dla miksera (już przesunięte o offset_ms)
         self.raw = None                     # (dry, wet) prosto z renderu – przed przesunięciem
         self.duration = 0.0
@@ -464,6 +466,11 @@ class VocalPage(Gtk.Box):
         trk = obj.parent if isinstance(obj, Clip) else obj
         add("sclean", lambda: self.smart_clean("both", [trk]), trk in self.tracks)
         add("sreport", lambda: self.smart_report([trk]), trk in self.tracks)
+        for name, cb in (("vfx", lambda k: self.fx_dialog(k)),
+                         ("vfxedit", lambda i: self.fx_dialog(edit=(obj, i)))):
+            pa = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
+            pa.connect("activate", lambda _a, v, cb=cb: cb(v.get_string()))
+            ag.add_action(pa)
         menu = Gio.Menu()
         edit = Gio.Menu()
         for key, act in (("tl_cut", "cut"), ("tl_copy", "copy"), ("tl_paste", "paste"), ("tl_silence", "silence")):
@@ -475,6 +482,23 @@ class VocalPage(Gtk.Box):
         sc.append(tr("dj_presets") + "…", "tl.scratch")
         menu.append_section(None, sc)
         if obj in self.tracks or isinstance(obj, Clip):
+            from .vfx_dialog import label as fx_label
+            fxm = Gio.Menu()
+            for k in VFX.ORDER:                                   # 1.2.0: on the selection (or this vocal)
+                it = Gio.MenuItem.new(tr("vfx_" + k) + "…", None)
+                it.set_action_and_target_value("tl.vfx", GLib.Variant("s", k))
+                fxm.append_item(it)
+            vf = Gio.Menu()
+            vf.append_submenu(tr("vfx_menu"), fxm)
+            mine = self.fx_list(obj)
+            if mine:
+                em = Gio.Menu()
+                for op in mine:
+                    it = Gio.MenuItem.new(fx_label(op) + "…", None)
+                    it.set_action_and_target_value("tl.vfxedit", GLib.Variant("s", op[5]))
+                    em.append_item(it)
+                vf.append_submenu(tr("vfx_this", n=len(mine)), em)
+            menu.append_section(None, vf)
             sm = Gio.Menu()
             sm.append(tr("sc_ctx"), "tl.sclean")
             sm.append(tr("rp_ctx_menu") + "…", "tl.sreport")
@@ -531,7 +555,7 @@ class VocalPage(Gtk.Box):
         tools = Gtk.Box()
         tools.add_css_class("linked")
         self.tool_btns = {}
-        mv = Gtk.ToggleButton(icon_name="view-pan-symbolic", tooltip_text=tr("tl_move_tip"), active=True)
+        mv = Gtk.ToggleButton(icon_name="pma-pan-symbolic", tooltip_text=tr("tl_move_tip"), active=True)
         sel = Gtk.ToggleButton(icon_name="edit-select-symbolic", tooltip_text=tr("tl_select_tip"), group=mv)
         for name, b in (("move", mv), ("select", sel)):
             b.connect("toggled", lambda b, name=name: b.get_active() and self.set_tool(name))
@@ -949,8 +973,22 @@ class VocalPage(Gtk.Box):
         sel = self.timeline.selected
         sel = sel.parent if isinstance(sel, Clip) else sel
         start = tracks.index(sel) if sel in tracks else 0
-        items = [dict(name=os.path.basename(t.path), path=t.path, after=t.raw[0] if t.raw else None) for t in tracks]
+        items = [dict(name=os.path.basename(t.path), path=t.path, after=self._heard_file(t)) for t in tracks]
         DoctorDialog(self.win, self.ex, items, "vocal", start).present()
+
+    def _heard_file(self, t):
+        """1.2.0: what is heard from a track without its offset: preset render + timeline edits + vocal effects
+        (the edited file is already in the cache after _post; without edits = the preset render as before)."""
+        if not t.raw:
+            return None
+        if not t.ops:
+            return t.raw[0]
+        try:
+            sources = {o.path: o.raw for o in self.tracks if o.raw}
+            return V.prepare_track(*t.raw, [list(op) for op in t.ops], sources, 0.0)["dry"]
+        except Exception as e:  # noqa: BLE001
+            L.log(f"{os.path.basename(t.path)}: doctor input: {e}", "warn", tag="ui")
+            return t.raw[0]
 
     def batch_dialog(self, paths=None):
         """Plik / Efekty → Smart Batch: wiele wokali -> gotowe pliki + raport (oryginały nietknięte)."""
@@ -1275,7 +1313,8 @@ class VocalPage(Gtk.Box):
         for t in self.tracks:
             if t.dry and not t.error and self._audible(t, objs):
                 out.append((t, dict(id=t.track_id, name=os.path.basename(t.path), dry=t.dry, wet=t.wet, fx_gain=V.fx_gain(t.fx),
-                                    volume_db=t.volume_db, locked=bool(getattr(t, "vol_lock", False) or t.smart_off))))
+                                    volume_db=t.volume_db, locked=bool(getattr(t, "vol_lock", False) or t.smart_off),
+                                    auto_cut=float(getattr(t, "smart_cut", 0.0)))))
         return out
 
     def _auto_finish(self, gen, tracks, out):
@@ -1459,6 +1498,8 @@ class VocalPage(Gtk.Box):
             for t, c in cuts.items():                        # balance: the existing track volume (one batch too)
                 if t in self.tracks and c > 0:
                     entries.append(("volume", t, t.volume_db))
+                    entries.append(("smart_cut", t, t.smart_cut))           # total automatic lowering (undoable)
+                    t.smart_cut = round(t.smart_cut + c, 2)
                     self._quiet += 1
                     try:
                         t.w["vol"].set_value(round((t.volume_db - c) * 2) / 2)
@@ -2193,6 +2234,81 @@ class VocalPage(Gtk.Box):
         for t in dict.fromkeys(tracks):
             self._post(t)
 
+    # ---------------------------------------------------------------- 1.2.0 vocal effects (ops "fx", by stable id)
+    def fx_list(self, t):
+        """Effects of a track / clip in list order: [op] (copies)."""
+        return [list(op) for op in t.ops if VFX.is_fx(op)]
+
+    def _fx_set(self, t, fx_id, op, idx):
+        """Put `op` (None = remove) for fx_id at position idx (None = where it is / end). -> (previous op, index)."""
+        i = VFX.find(t.ops, fx_id)
+        prev = (list(t.ops[i]), i) if i >= 0 else (None, None)
+        if i >= 0:
+            t.ops.pop(i)
+        if op is not None:
+            pos = idx if idx is not None else (i if i >= 0 else len(t.ops))
+            t.ops.insert(min(max(0, pos), len(t.ops)), list(op))
+        return prev
+
+    def fx_add(self, t, kind, params=None, a=None, b=None, undo=True):
+        """Effect on a vocal track / clip: range [a, b) in its own time; a = b = None -> whole vocal. -> fx_id."""
+        if t is self.backing or t not in self._all():
+            return None
+        op = VFX.make_op(kind, a or 0.0, b, params)
+        self._fx_set(t, op[5], op, None)
+        if undo:
+            self._push_undo(("vfx", t, (op[5], None, None)))
+        L.log(f"{os.path.basename(t.path)}: efekt {kind} ({op[5]})", tag="edit")
+        self._post(t)
+        return op[5]
+
+    def fx_apply_selection(self, kind, params=None):
+        """Effect on the timeline selection (every selected vocal track / clip) – one Undo step. -> [fx_id]."""
+        items, _span = self._sel_tracks()
+        items = [it for it in items if it[0] is not self.backing]
+        ids, entries = [], []
+        for t, a, b in items:
+            if b - a < 0.01:
+                continue
+            fid = self.fx_add(t, kind, params, a, b, undo=False)
+            if fid:
+                ids.append(fid)
+                entries.append(("vfx", t, (fid, None, None)))
+        if entries:
+            self._push_undo(("batch", tuple(entries), None) if len(entries) > 1 else entries[0])
+        return ids
+
+    def fx_edit(self, t, fx_id, params=None, a=None, b=None):
+        """New parameters (merged) and/or range for an existing effect – same id, same place in the list."""
+        i = VFX.find(t.ops, fx_id)
+        if i < 0:
+            return False
+        cur = t.ops[i]
+        na = cur[1] if a is None else a
+        nb = cur[2] if b is None else (None if b == "end" else b)
+        op = VFX.make_op(cur[3], na, nb, {**cur[4], **(params or {})}, fx_id)
+        if op == cur:
+            return False
+        prev = self._fx_set(t, fx_id, op, i)
+        self._push_undo(("vfx", t, (fx_id,) + prev))
+        self._post(t)
+        return True
+
+    def fx_remove(self, t, fx_id):
+        prev = self._fx_set(t, fx_id, None, None)
+        if prev[0] is None:
+            return False
+        self._push_undo(("vfx", t, (fx_id,) + prev))
+        self._post(t)
+        return True
+
+    def fx_dialog(self, kind=None, edit=None):
+        """Efekty → Efekty wokalne / menu osi czasu: okno parametrów efektu (nowy albo edycja istniejącego)."""
+        if self.busy:
+            return None
+        from .vfx_dialog import open_dialog
+        return open_dialog(self, kind, edit)
+
     def _tl_refresh(self):
         lanes = []
         b = self.backing
@@ -2228,7 +2344,7 @@ class VocalPage(Gtk.Box):
                 self._undo.append((key[0], o, old))
                 self._redo.clear()
 
-    _VAL_ATTR = {"offset": "offset_ms", "volume": "volume_db", "fx": "fx", "mute": "mute", "solo": "solo",
+    _VAL_ATTR = {"offset": "offset_ms", "volume": "volume_db", "fx": "fx", "mute": "mute", "solo": "solo", "smart_cut": "smart_cut",
                  "smart_off": "smart_off", "repair": "repaired"}
 
     def _revert(self, entry):
@@ -2318,6 +2434,13 @@ class VocalPage(Gtk.Box):
                 self._quiet -= 1
             L.log(f"{os.path.basename(obj.path)}: cofnięto/ponowiono (preset -> {key})", tag="edit")
             return ("preset", obj, cur), "preset"
+        if kind == "vfx":                                               # effect added / edited / removed (1.2.0)
+            if obj not in self._all():
+                return None
+            fx_id, op, idx = old
+            prev = self._fx_set(obj, fx_id, op, idx)
+            self._post(obj)
+            return ("vfx", obj, (fx_id,) + prev), "vfx"
         if kind == "role":                                              # user role of a track (1.1.0)
             if obj not in self.tracks:
                 return None
@@ -2341,6 +2464,8 @@ class VocalPage(Gtk.Box):
             self._quiet += 1
             obj.w["fx"].set_value(old)
             self._quiet -= 1
+        elif kind == "smart_cut":
+            obj.smart_cut = old
         elif kind == "mute":
             self._tl_mute(obj, old)
         elif kind == "solo":
@@ -3045,7 +3170,7 @@ class VocalPage(Gtk.Box):
         if t.error:
             t.w["sub"].set_text(f"⚠ {tr('analysis_failed')}: {t.error[:70]}")
         elif rendering:
-            t.w["sub"].set_text(tr("vp_loading") if t.preset == "raw" else tr("vp_mastering"))
+            t.w["sub"].set_text(tr("vp_loading") if t.preset == "raw" or getattr(self, "_opening", False) else tr("vp_mastering"))
         else:
             off = f" · {num(t.offset_ms, '+.0f')} ms" if abs(t.offset_ms) >= 0.5 else ""
             t.w["sub"].set_text(f"{C.fmt_dur(t.duration)} · {tr('vp_' + t.preset)}{off}")
@@ -3319,10 +3444,16 @@ class VocalPage(Gtk.Box):
         elif not self.busy:
             mastering = [t for t in self.tracks if t.dry is None and not t.error and t.preset != "raw"]
             if mastering:                                   # 0.29: preset chosen -> its DSP runs now, visibly
-                self.status.set_text(tr("vp_mastering_n", n=len(mastering)))
+                # 1.2.0: opening a project mostly reads finished renders from the cache – say so
+                self.status.set_text(tr("vp_opening_n" if getattr(self, "_opening", False) else "vp_mastering_n",
+                                        n=len(mastering)))
                 if not getattr(self, "_mst_pulse", None):
                     self.progress.set_visible(True)
                     self._mst_pulse = GLib.timeout_add(120, self._mst_tick)
+            elif self.tracks and not rendering:
+                self._opening = False                           # project open finished (not at the empty start)
+            if mastering:
+                pass
             elif rendering:
                 self.status.set_text(tr("vp_loading"))
             elif ok:
@@ -3542,12 +3673,32 @@ class VocalPage(Gtk.Box):
                     tracks=[dict(path=t.path, track_id=t.track_id, role=dict(t.role) if t.role else None, preset=t.preset, volume_db=t.volume_db, fx=t.fx, mute=t.mute,
                                  manual=dict(t.manual) if t.manual else None,
                                  offset_ms=t.offset_ms, ops=[list(op) for op in t.ops], repair=bool(t.repaired),
-                                 smart_off=t.smart_off, vol_lock=bool(getattr(t, "vol_lock", False)),
+                                 smart_off=t.smart_off, vol_lock=bool(getattr(t, "vol_lock", False)), smart_cut=float(getattr(t, "smart_cut", 0.0)),
                                  clips=[dict(path=c.path, preset=c.preset, offset_ms=c.offset_ms,
                                              ops=[list(op) for op in c.ops]) for c in t.clips]) for t in self.tracks],
                     backing=dict(path=b.path, volume_db=b.volume_db, mute=b.mute, in_mix=b.in_mix,
                                  offset_ms=b.offset_ms, ops=[list(op) for op in b.ops]) if b else None,
                     handoff=dict(slot=self.handoff_slot) if getattr(self, "handoff_slot", None) else None)
+
+    @staticmethod
+    def _load_ops(ops, clip=False):
+        """Saved edit ops -> list. Effects are validated (unknown / broken ones dropped, params normalized);
+        a duplicated effect id gets a new one so edit / remove by id stays unambiguous."""
+        out, seen = [], set()
+        for op in ops or []:
+            if not op:
+                continue
+            if op[0] == "fx":
+                op = VFX.valid(op)
+                if op is None:
+                    continue
+                if op[5] in seen:
+                    op[5] = VFX.new_id()
+                seen.add(op[5])
+                out.append(op)
+            elif clip or op[0] in ("silence", "paste", "scratch", "trim", "clean"):
+                out.append(list(op))
+        return out
 
     def _track_settings(self, t, it):
         """A track's saved settings (project entry) -> the track. Shared by opening a project and by recovering
@@ -3558,21 +3709,23 @@ class VocalPage(Gtk.Box):
         if it.get("manual"):
             t.manual = {**V.MANUAL_DEFAULT, **{k: v for k, v in it["manual"].items() if k in V.MANUAL_DEFAULT}}
         t.offset_ms = float(it.get("offset_ms", 0.0))
-        t.ops = [list(op) for op in it.get("ops", []) if op and op[0] in ("silence", "paste", "scratch", "trim", "clean")]
+        t.ops = self._load_ops(it.get("ops", []))
         t._restore_repair = bool(it.get("repair"))
         t.smart_off = bool(it.get("smart_off"))
         t.vol_lock = bool(it.get("vol_lock"))
+        t.smart_cut = max(0.0, float(it.get("smart_cut", 0.0) or 0.0))
         for cd in it.get("clips", []):
             if os.path.exists(cd.get("path", "")):
                 c = Clip(t, cd["path"], cd.get("preset") if cd.get("preset") in V.TRACK_ORDER else t.preset)
                 c.offset_ms = float(cd.get("offset_ms", 0.0))
-                c.ops = [list(op) for op in cd.get("ops", [])]
+                c.ops = self._load_ops(cd.get("ops", []), clip=True)
                 t.clips.append(c)
 
     def set_state(self, d, missing):
         if self.busy:
             return
         self.clear()
+        self._opening = True                                  # status: "Otwieram projekt…" until renders are back
         self.handoff_slot = (d.get("handoff") or {}).get("slot")
         self.manual.update({k: v for k, v in (d.get("manual") or {}).items() if k in V.MANUAL_DEFAULT})
         for k, (sc, _v) in self.manual_w.items():

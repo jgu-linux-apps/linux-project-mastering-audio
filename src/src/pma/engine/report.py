@@ -1009,7 +1009,10 @@ def vocal_balance(bal, applied, tr, decided=None):
             acts.append(dict(text=f"{x['name']}: {tr('bal_keep_lead')}", kind="kept"))
             continue
         c = applied.get(x["name"], 0.0)
-        if c > 0:
+        if x.get("capped"):                           # 1.2.0: target not reached because of the 12 dB total limit
+            acts.append(dict(text=tr("bal_capped", n=x["name"], need=f"{x['need']:.1f}", c=f"{c:.1f}",
+                                     tot=f"{x.get('auto_before', 0.0) + c:.1f}"), kind="fixed" if c > 0 else "kept"))
+        elif c > 0:
             acts.append(dict(text=tr("bal_done", n=x["name"], c=f"{c:.1f}"), kind="fixed"))
         else:
             why = x["reason"]
@@ -1037,6 +1040,8 @@ def vocal_balance(bal, applied, tr, decided=None):
         rec = dict(level="attention", text=tr("bal_r_lead_unsure"))
     elif bal.get("reason") == "bal_r_no_lead":
         rec = dict(level="ok", text=tr("bal_r_no_lead"))
+    elif any(x.get("capped") for x in bal["tracks"]):
+        rec = dict(level="attention", text=tr("bal_r_capped"))
     elif not any_cut:
         rec = dict(level="ok", text=tr("bal_r_nothing"))
     elif bal.get("verified"):

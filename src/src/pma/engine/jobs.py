@@ -24,8 +24,8 @@ def _avail_mb():
 
 
 def workers():
-    """Procesy robocze: max 4, nie więcej niż rdzenie − 1 i niż pozwala wolna pamięć (bez swapowania przy 20 ścieżkach)."""
-    return max(1, min(4, (os.cpu_count() or 2) - 1, _avail_mb() // MB_PER_WORKER))
+    """Procesy robocze: max 6, nie więcej niż rdzenie − 1 i niż pozwala wolna pamięć (bez swapowania przy 20 ścieżkach)."""
+    return max(1, min(6, (os.cpu_count() or 2) - 1, _avail_mb() // MB_PER_WORKER))   # 1.2.0: cap 4 -> 6
 
 
 class SafePool:

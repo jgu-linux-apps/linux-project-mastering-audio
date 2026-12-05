@@ -140,11 +140,20 @@ def prune_cache(root=CACHE_ROOT, max_gb=20.0, max_age_days=30, keep_h=24):
     if not os.path.isdir(root):
         return 0, 0
     entries, removed, freed = [], 0, 0
+    derived = []                       # 1.2.0: edit_/shift_ variants inside render dirs (every edit leaves one)
     for sub in os.listdir(root):
         d = os.path.join(root, sub)
         if not os.path.isdir(d):
             continue
         for e in os.scandir(d):
+            if e.is_dir():
+                try:
+                    for f in os.scandir(e.path):
+                        if f.name.startswith(("edit_", "shift_")):
+                            st_ = f.stat()
+                            derived.append([st_.st_mtime, st_.st_size, f.path])
+                except OSError:
+                    pass
             try:
                 if e.name.endswith((".tmp.wav", ".tmp")) and now - e.stat().st_mtime > 3600:
                     freed += e.stat().st_size
@@ -156,6 +165,17 @@ def prune_cache(root=CACHE_ROOT, max_gb=20.0, max_age_days=30, keep_h=24):
                 continue
             entries.append([mt, size, e.path])
     total = sum(x[1] for x in entries)
+    # derived files go first: unused > keep_h -> removed (cheap to rebuild); the rendered master (dry/wet) stays
+    derived.sort()
+    for x in derived:
+        if now - x[0] > keep_h * 3600:
+            try:
+                os.remove(x[2])
+            except OSError:
+                continue
+            removed += 1
+            freed += x[1]
+            total -= x[1]
 
     def drop(x):
         nonlocal removed, freed, total

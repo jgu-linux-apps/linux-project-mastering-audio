@@ -350,8 +350,10 @@ def plan(tracks, manual_roles=None, fixed=None):
         for i in movable_calc:
             if stats[i]["active"].any() and (stats[i]["active"] & lead_act).any():
                 cut[i] = cut.get(i, 0.0) + extra
-    for i in movable_calc:                                  # limits: ≤ 12 dB, stay audible, 0.5 dB steps
-        c = min(cut.get(i, 0.0), MAX_CUT, max(0.0, stats[i]["level"] - (L - FLOOR)))
+    need = {i: round(cut.get(i, 0.0), 1) for i in movable_calc}   # what the target needs (before the limits)
+    for i in movable_calc:                                  # limits: ≤ 12 dB IN TOTAL, stay audible, 0.5 dB steps
+        room = max(0.0, MAX_CUT - float(tracks[i].get("auto_cut", 0.0) or 0.0))   # 1.2.0: SMART cuts so far count
+        c = min(cut.get(i, 0.0), room, max(0.0, stats[i]["level"] - (L - FLOOR)))
         c = round(c * 2) / 2
         cut[i] = c if c >= MIN_CHANGE else 0.0
     ga, _n = _group_level(envs, stats, sup, cut, lead_act)
@@ -374,16 +376,28 @@ def plan(tracks, manual_roles=None, fixed=None):
             reason = "bal_rejected"
         elif c > 0:
             reason = "bal_cut"
+        elif i in need and need[i] >= MIN_CHANGE:
+            reason = "bal_cap_reached"                  # the target needs more, but the 12 dB total is used up
         else:
             reason = "bal_ok_already"
         out["tracks"].append(dict(base(i, r), level=round(stats[i]["level"], 1), rel=round(stats[i]["level"] - L, 1), cut=c,
                                   after=round(stats[i]["level"] - c, 1), rel_after=round(stats[i]["level"] - c - L, 1),
-                                  reason=reason, coverage=round(stats[i]["coverage"], 3)))
+                                  reason=reason, coverage=round(stats[i]["coverage"], 3),
+                                  **_cap_info(i, c, need, tracks)))
     out["nothing"] = not any(t["cut"] > 0 for t in out["tracks"])
     out.update(verify(out))
     if out["nothing"] and info["lead_confidence"] != CERTAIN:
         out["reason"] = "bal_r_lead_unsure"           # nothing lowered BECAUSE the lead is not sure – not "all fine"
     return out
+
+
+def _cap_info(i, c, need, tracks):
+    """1.2.0: the 12 dB safety limit is a TOTAL of automatic lowering (all SMART runs); manual volume is separate."""
+    if i not in need:
+        return {}
+    prev = float(tracks[i].get("auto_cut", 0.0) or 0.0)
+    capped = need[i] - c > 0.25 and prev + c >= MAX_CUT - 0.01
+    return dict(need=need[i], auto_before=round(prev, 1), auto_total=round(prev + c, 1), capped=capped)
 
 
 def verify(p):
@@ -392,12 +406,14 @@ def verify(p):
     bad = []
     for t in p["tracks"]:
         if t["role"] in SUPPORT and t["certain"] and t["reason"] not in ("bal_skip_locked", "bal_rejected"):
-            if t.get("rel_after", 0) > -TARGET_EACH + 0.5 and t["cut"] < MAX_CUT and t["rel_after"] > -FLOOR + 0.5:
+            if t.get("rel_after", 0) > -TARGET_EACH + 0.5 and not t.get("capped") and t["rel_after"] > -FLOOR + 0.5:
                 bad.append(t["name"])
     g = p.get("group_after")
     group_ok = g is None or g <= -TARGET_GROUP + 0.5
-    ok = not bad and group_ok
-    return dict(verified=ok, reason="bal_r_ok" if ok else ("bal_r_partial" if not p["nothing"] else "bal_r_still"),
-                still=bad, group_ok=group_ok)
+    capped = [t["name"] for t in p["tracks"] if t.get("capped")]
+    ok = not bad and group_ok and not capped
+    reason = "bal_r_ok" if ok else ("bal_r_capped" if capped and not bad else
+                                    "bal_r_partial" if not p["nothing"] else "bal_r_still")
+    return dict(verified=ok, reason=reason, still=bad, group_ok=group_ok, capped=capped)
 
 

@@ -811,7 +811,9 @@ class Timeline(AlbumChart):
                        getattr(ln.obj, "solo", False), ln.obj is self.selected,
                        # pills are part of the static layer: their text / colour must invalidate it (1.1.0)
                        self.preset_label(ln.obj) if self.preset_label and ln.kind == "vocal" and getattr(ln.obj, "preset", None) else None,
-                       tuple(self.role_label(ln.obj)) if self.role_label and ln.kind == "vocal" and hasattr(ln.obj, "track_id") else None)
+                       tuple(self.role_label(ln.obj)) if self.role_label and ln.kind == "vocal" and hasattr(ln.obj, "track_id") else None,
+                       # 1.2.0 effect markers: kind / range / on-off of every effect op
+                       tuple((o[3], o[1], o[2], bool(o[4].get("on", True))) for o in getattr(ln.obj, "ops", ()) if o and o[0] == "fx"))
                       for ln in self.lanes + self.clips)
         return (w, h, self._win(), lanes, tuple(self._h(i) for i in range(len(self.lanes))), themes.CURRENT, Adw.StyleManager.get_default().get_dark(),
                 self.get_scale_factor(), str(self.get_color()))
@@ -905,7 +907,65 @@ class Timeline(AlbumChart):
                         cr.move_to(px + 0.5, mid - max(0.5, v))
                         cr.line_to(px + 0.5, mid + max(0.5, v))
                     cr.stroke()
+                self._fx_draw(cr, lane, y, LH, off, ext_s, ext_e, light)
                 cr.restore()
+
+    FX_RGB = {"echo": (0.20, 0.55, 0.95), "tape_echo": (0.55, 0.40, 0.25), "reverb": (0.35, 0.75, 0.85),
+              "reverse_reverb": (0.55, 0.45, 0.90), "telephone": (0.95, 0.65, 0.15), "distortion": (0.90, 0.30, 0.25),
+              "lofi": (0.60, 0.60, 0.40), "pitch": (0.30, 0.80, 0.45), "doubler": (0.85, 0.45, 0.75),
+              "stutter": (0.95, 0.85, 0.20)}
+
+    def _fx_draw(self, cr, lane, y, LH, off, ext_s, ext_e, light):
+        """1.2.0: where the vocal effects are. Range = coloured strip at the lane bottom (+ name when wide enough),
+        whole vocal = dashed line along the lane top; switched off = grey. Drawing only – the sound is not touched."""
+        from ..i18n import tr
+        ops = [o for o in getattr(lane.obj, "ops", ()) if o and o[0] == "fx"]
+        if not ops:
+            return
+        x0, aw = self._area()
+        whole_n = 0
+        dark = not light
+
+        def tag(x, by, text, rgb):
+            """Label on a small opaque pill (readable over a loud waveform)."""
+            cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+            cr.set_font_size(8)
+            tw = cr.text_extents(text).x_advance
+            cr.set_source_rgba(*((0.12, 0.12, 0.14) if dark else (1, 1, 1)), 0.88)
+            self._bar(cr, x, by + 2, by - 9, tw + 8, 3)
+            cr.set_source_rgba(*rgb, 1.0)
+            cr.rectangle(x, by - 9, 2, 11)
+            cr.fill()
+            self._text(cr, x + 4, by, text, 8, "left", 0.9)
+        for o in ops:
+            on = o[4].get("on", True)
+            rgb = self.FX_RGB.get(o[3], (0.6, 0.6, 0.6)) if on else (0.55, 0.55, 0.55)
+            name = tr("vfx_" + o[3]).split(" /")[0].split(" (")[0]
+            if o[2] is None:
+                ly = y + 4 + whole_n * 3
+                whole_n += 1
+                cr.set_source_rgba(*rgb, 0.9)
+                cr.set_line_width(2)
+                cr.set_dash([6, 4])
+                cr.move_to(max(x0, self._x(off / 1000 + ext_s)), ly)
+                cr.line_to(min(x0 + aw, self._x(off / 1000 + ext_e)), ly)
+                cr.stroke()
+                cr.set_dash([])
+                if LH >= 40:
+                    tag(max(x0, self._x(off / 1000 + ext_s)) + 4, ly + 11,
+                        f"{name} · {tr('vfx_whole')}" + ("" if on else f" ({tr('vfx_off')})"), rgb)
+                continue
+            a = self._x(off / 1000 + o[1])
+            b = self._x(off / 1000 + o[2])
+            if b < x0 or a > x0 + aw:
+                continue
+            a, b = max(a, x0), min(b, x0 + aw)
+            cr.set_source_rgba(*rgb, 0.85 if on else 0.5)
+            cr.rectangle(a, y + LH - 7, max(2.0, b - a), 4)
+            cr.fill()
+            if b - a > 36 and LH >= 40:
+                tag(a, y + LH - 9, name + ("" if on else f" ({tr('vfx_off')})"), rgb)
+
     def _draw_overlay(self, cr, w, h):
         x0, aw = self._area()
         # zaznaczenie

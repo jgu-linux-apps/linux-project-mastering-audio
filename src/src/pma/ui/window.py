@@ -400,6 +400,9 @@ class MainWindow(Adw.ApplicationWindow):
             v.set_tool(val.get_string())
         tool.connect("activate", on_tool)
         self.add_action(tool)
+        va = Gio.SimpleAction.new("vfx", GLib.VariantType.new("s"))          # 1.2.0 Efekty → Efekty wokalne ▸
+        va.connect("activate", lambda _a, k: (self.views.set_visible_child_name("vocal"), v.fx_dialog(k.get_string())))
+        self.add_action(va)
         pa = Gio.SimpleAction.new("preset", GLib.VariantType.new("s"))
         pa.connect("activate", lambda _a, k: v.cards[k.get_string()].set_active(True))
         self.add_action(pa)
@@ -489,7 +492,7 @@ class MainWindow(Adw.ApplicationWindow):
         f = Gio.Menu()
         s1 = Gio.Menu()
         item(s1, tr("project_new"), "app.project-new", "document-new-symbolic")
-        item(s1, tr("project_open") + "…", "app.project-open", "folder-open-symbolic")
+        item(s1, tr("project_open"), "app.project-open", "folder-open-symbolic")
         self.recent_menu = Gio.Menu()
         self._fill_recent()
         s1.append_submenu(tr("menu_recent"), self.recent_menu)
@@ -517,7 +520,7 @@ class MainWindow(Adw.ApplicationWindow):
             item(e2, tr(k), "win." + act, icon)
         e.append_section(None, e2)
         e3 = Gio.Menu()
-        item(e3, tr("tl_move"), "win.tool::move", "view-pan-symbolic")
+        item(e3, tr("tl_move"), "win.tool::move", "pma-pan-symbolic")
         item(e3, tr("tl_select"), "win.tool::select", "edit-select-symbolic")
         e.append_section(None, e3)
         bar.append_submenu(tr("menu_edit"), e)
@@ -544,6 +547,10 @@ class MainWindow(Adw.ApplicationWindow):
             for k, img in self._preset_marks.items():
                 img.set_opacity(1.0 if k == self.vocal.album_preset else 0.0)
         submenu(fx, tr("fx_mastering"), "audio-speakers-symbolic", mrows, on_open=mark)
+        from ..engine import vfx as VFX
+        from .vfx_dialog import ICONS as VFX_ICONS
+        submenu(fx, tr("vfx_menu"), "audio-x-generic-symbolic",
+                [(tr("vfx_" + k) + "…", f"win.vfx::{k}", VFX_ICONS[k], tr("vfx_" + k + "_d")) for k in VFX.ORDER])
         submenu(fx, tr("fx_smartclean"), "edit-clear-all-symbolic", [
             (tr("rp_an_menu"), "win.sanalyze", "system-search-symbolic", tr("rp_an_menu_d")),
             Gtk.Separator(),

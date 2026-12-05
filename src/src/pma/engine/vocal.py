@@ -421,7 +421,7 @@ def render_track(path, preset_key, fs_target, manual=None, smart=True):
         L.log(f"{name}: bez presetu – nagranie bez obróbki ({time.time() - t0:.1f} s)", "ok", tag="vocal")
         return dry_p, wet_p, len(x) / fs
     L.log(f"{name}: wczytano {len(x) / fs:.1f} s, {dsp.integrated_lufs(x, fs):.1f} LUFS, "
-          f"szczyt {dsp.true_peak_db(x):.1f} dBTP", tag="vocal")
+          f"szczyt próbki {dsp.db(float(np.abs(x).max()) + 1e-12):.1f} dBFS", tag="vocal")   # log only (cheap)
     p = get_preset(preset_key, manual)
     dry = process_dry(x, fs, p, name, smart=smart)
     wet = render_wet(dry, fs, p, name)
@@ -504,6 +504,8 @@ def shift_file(path, offset_ms):
     key = hashlib.sha1(f"{path}|{os.path.getmtime(path)}|{offset_ms:.1f}|shift-v1".encode()).hexdigest()[:16]
     out = os.path.join(os.path.dirname(path), f"shift_{key}.wav")
     if os.path.exists(out):
+        from .common import touch
+        touch(out)
         return out
     x, fs = sf.read(path, dtype="float32", always_2d=True)
     n = int(round(abs(offset_ms) / 1000 * fs))
@@ -597,6 +599,7 @@ def _edit_one(path, ops, sources, which, fs_hint=None):
     def ramp(n, up):
         r = np.linspace(0, 1, n, dtype=np.float32) if up else np.linspace(1, 0, n, dtype=np.float32)
         return r[:, None]
+    prot = []                                           # samples written by earlier fx ops (clean must not mute them)
     for op in ops:
         if op[0] == "silence":
             a, b = int(op[1] * fs), int(op[2] * fs)
@@ -641,7 +644,11 @@ def _edit_one(path, ops, sources, which, fs_hint=None):
                     x[b - f:b] *= ramp(f, False)
         elif op[0] == "clean":                            # Smart Cleanup: ("clean", head, tail, [[a, b], ...])
             from .cleanup import apply_clean
-            apply_clean(x, fs, op, wet=which == 1)
+            apply_clean(x, fs, op, wet=which == 1, protect=prot)
+        elif op[0] == "fx":                               # 1.2.0 vocal effect: ("fx", a, b, kind, params, id)
+            from . import vfx
+            prot.append(vfx.protect_range(op, fs, len(x)))
+            x = vfx.apply(x, fs, op, wet=which == 1)
         elif op[0] == "scratch":                          # ("scratch", od, do, bpm, styl, uderzenia[, próbka])
             from .scratch import render_scratch
             a, b = max(0, int(op[1] * fs)), min(len(x), int(op[2] * fs))
@@ -674,13 +681,25 @@ def prepare_track(dry, wet, ops, sources, offset_ms, name=""):
     """Gotowe pliki dla miksera: przetworzona ścieżka -> edycje z osi czasu -> przesunięcie.
     Zwraca dict(dry, wet, peaks, duration) – fala liczona po edycji, przed przesunięciem."""
     ed_dry, ed_wet = dry, wet
+    # 1.2.0 perf: only the tracks this one really pastes from belong to its key – before, every track rendered
+    # at that moment was in it, so the same edits were recomputed (and stored again) after any other track changed
+    # or when tracks finished in another order (reopen).
+    used = {op[1] for op in ops if op and op[0] == "paste"}
+    sources = {k: v for k, v in sources.items() if k in used}
     if ops:
-        key = hashlib.sha1(json.dumps([dry, wet, ops, {k: list(v) for k, v in sorted(sources.items())},
-                                       [os.path.getmtime(p) for v in sources.values() for p in v]],
-                                      default=str).encode()).hexdigest()[:16]
+        kparts = [dry, wet, ops, {k: list(v) for k, v in sorted(sources.items())},
+                  [os.path.getmtime(p) for v in sources.values() for p in v]]
+        if any(op[0] == "fx" for op in ops):              # effect engine version only when effects are used
+            from . import vfx                             # (projects without effects keep their old cache keys)
+            kparts.append(f"vfx{vfx.VERSION}")
+        key = hashlib.sha1(json.dumps(kparts, default=str).encode()).hexdigest()[:16]
         d = os.path.dirname(dry)
         ed_dry, ed_wet = os.path.join(d, f"edit_{key}_dry.wav"), os.path.join(d, f"edit_{key}_wet.wav")
-        if not (os.path.exists(ed_dry) and os.path.exists(ed_wet)):
+        if os.path.exists(ed_dry) and os.path.exists(ed_wet):
+            from .common import touch
+            touch(ed_dry)                                 # used now -> not pruned as stale
+            touch(ed_wet)
+        else:
             for src, out, which in ((dry, ed_dry, 0), (wet, ed_wet, 1)):
                 x, fs = _edit_one(src, ops, sources, which)
                 atomic_write(out, x, fs, "FLOAT")
@@ -703,3 +722,27 @@ def peaks(path):
     m = np.pad(m, (0, n * hop - len(m)))
     p = m.reshape(n, hop).max(axis=1)
     return np.minimum(p, 4.0).astype(np.float16), len(x) / fs
+
+
+def render_fx_preview(raw_dry, raw_wet, ops, sources, op, fx):
+    """1.2.0 effect preview (pool job): the track's edits incl. the edited / new effect `op`, cut around the effect
+    (swell / tail included, ≤ 4 s each side) and mixed like the mixer (dry + wet × FX). Only a cache file is written –
+    the project is not touched."""
+    from . import vfx
+    r = prepare_track(raw_dry, raw_wet, ops, sources, 0.0, "preview")
+    dry, fs = sf.read(r["dry"], dtype="float32", always_2d=True)
+    wet, _ = sf.read(r["wet"], dtype="float32", always_2d=True)
+    n0 = sf.info(raw_dry).frames
+    st, en = vfx.extent(op, fs, n0)
+    i0, i1 = vfx._range(op, fs, n0)
+    a = max(0, min(st, i0) - int(0.5 * fs), i0 - int(4 * fs))
+    b = min(len(dry), max(en, i1) + int(0.3 * fs), i1 + int(4 * fs))
+    if op[2] is None:                                     # whole vocal: the first 12 s from the effect start
+        a, b = i0, min(len(dry), i0 + int(12 * fs))
+    n = min(len(dry), len(wet))
+    y = _ensure_stereo(dry[a:min(b, n)]) + _ensure_stereo(wet[a:min(b, n)]) * fx_gain(fx)
+    y = np.clip(y, -1.0, 1.0).astype(np.float32)
+    out = os.path.join(CACHE, "vfx_preview.wav")
+    os.makedirs(CACHE, exist_ok=True)
+    atomic_write(out, y, fs, "FLOAT")
+    return out

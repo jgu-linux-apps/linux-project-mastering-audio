@@ -105,15 +105,36 @@ def clean_op(res):
     return ["clean", round(res["head"], 3), round(res["tail"], 3), res["gaps"]]
 
 
-def apply_clean(x, fs, op, wet=False):
-    """In place on a (n, ch) array: mutes the op's regions with fades placed inside the noise."""
+def _minus(i, j, protect):
+    """[i, j) without the protected sample ranges (1.2.0: effect tails / swells are never muted as noise)."""
+    parts = [(i, j)]
+    for pa, pb in protect:
+        nxt = []
+        for a, b in parts:
+            if pb <= a or pa >= b:
+                nxt.append((a, b))
+                continue
+            if pa > a:
+                nxt.append((a, pa))
+            if pb < b:
+                nxt.append((pb, b))
+        parts = nxt
+    return parts
+
+
+def apply_clean(x, fs, op, wet=False, protect=()):
+    """In place on a (n, ch) array: mutes the op's regions with fades placed inside the noise.
+    protect: sample ranges [(a, b)] left untouched (written by an earlier effect op)."""
     head, tail, gaps = float(op[1]), float(op[2]), op[3]
     regions = ([[0.0, head]] if head > 0 else []) + [list(g) for g in gaps] + [[tail, 1e9]]
     n = len(x)
+    spans = []
     for a, b in regions:
         if wet and a > 0:
             a += WET_TAIL
-        i, j = max(0, int(a * fs)), min(n, int(b * fs))
+        i0, j0 = max(0, int(a * fs)), min(n, int(b * fs))
+        spans += _minus(i0, j0, protect) if protect else [(i0, j0)]
+    for i, j in spans:
         if j - i < int(0.05 * fs):
             continue
         fo = 0 if i == 0 else min(int(FADE_OUT * fs), (j - i) // 2)
@@ -291,19 +312,38 @@ def repair_path(path):
     stem = os.path.splitext(os.path.basename(path))[0]
     d = os.path.join(CACHE, key)
     out = os.path.join(d, f"{stem}.wav")
+    rp = os.path.join(d, "report.json")
+    if os.path.exists(rp):                            # 1.2.0: already repaired -> no new decode / repair on open
+        import json
+        try:
+            with open(rp) as f:
+                c = json.load(f)
+            if c.get("out") is None or os.path.exists(out):
+                os.utime(d)
+                return (out if c.get("out") else None), c["rep"]
+        except (OSError, ValueError, KeyError):
+            pass
     x, fs = load(path)
     y, rep = repair_audio(x, fs)
     fixed = sum(r["n"] for r in rep if r["fixed"])
     L.log(f"{os.path.basename(path)}: repair – {fixed} fixed, {sum(r['n'] for r in rep if not r['fixed'])} "
           f"to check", tag="smart")
-    if not fixed:
-        return None, rep
-    if not os.path.exists(out):
-        os.makedirs(d, exist_ok=True)
+    os.makedirs(d, exist_ok=True)
+    if fixed and not os.path.exists(out):
         atomic_write(out, y, fs, "FLOAT")
-    else:
-        os.utime(d)
-    return out, rep
+    _save_rep(rp, out if fixed else None, rep)
+    return (out if fixed else None), rep
+
+
+def _save_rep(rp, out, rep):
+    import json
+    try:
+        tmp = rp + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"out": out, "rep": rep}, f, default=lambda o: o.item() if hasattr(o, "item") else str(o))
+        os.replace(tmp, rp)
+    except (OSError, TypeError, ValueError):
+        pass
 
 
 def analyze_track(path):
