@@ -725,22 +725,49 @@ def peaks(path):
 
 
 def render_fx_preview(raw_dry, raw_wet, ops, sources, op, fx):
-    """1.2.0 effect preview (pool job): the track's edits incl. the edited / new effect `op`, cut around the effect
-    (swell / tail included, ≤ 4 s each side) and mixed like the mixer (dry + wet × FX). Only a cache file is written –
-    the project is not touched."""
+    """1.2.0 effect preview: the track's edits incl. the edited / new effect `op`, around the effect (swell / tail
+    included, ≤ 4 s each side), mixed like the mixer (dry + wet × FX). Only cache files are written.
+    1.2.1 (speed, same result): when `op` is the last edit (a new effect, or the last one edited) the track with all
+    the other edits is exactly the file the mixer already plays (prepare_track cache hit) – only `op` is applied,
+    on its own region. Otherwise (an effect in the middle of the list, or a whole-vocal effect) the whole track."""
     from . import vfx
-    r = prepare_track(raw_dry, raw_wet, ops, sources, 0.0, "preview")
-    dry, fs = sf.read(r["dry"], dtype="float32", always_2d=True)
-    wet, _ = sf.read(r["wet"], dtype="float32", always_2d=True)
-    n0 = sf.info(raw_dry).frames
-    st, en = vfx.extent(op, fs, n0)
-    i0, i1 = vfx._range(op, fs, n0)
-    a = max(0, min(st, i0) - int(0.5 * fs), i0 - int(4 * fs))
-    b = min(len(dry), max(en, i1) + int(0.3 * fs), i1 + int(4 * fs))
-    if op[2] is None:                                     # whole vocal: the first 12 s from the effect start
-        a, b = i0, min(len(dry), i0 + int(12 * fs))
-    n = min(len(dry), len(wet))
-    y = _ensure_stereo(dry[a:min(b, n)]) + _ensure_stereo(wet[a:min(b, n)]) * fx_gain(fx)
+    sources = {k: v for k, v in sources.items() if any(o and o[0] == "paste" and o[1] == k for o in ops)}
+    last = bool(ops) and ops[-1] is op or (bool(ops) and list(ops[-1]) == list(op))
+    if last and op[2] is not None:
+        if len(ops) > 1:
+            r = prepare_track(raw_dry, raw_wet, [list(o) for o in ops[:-1]], sources, 0.0, "preview")
+            bd, bw = r["dry"], r["wet"]
+        else:
+            bd, bw = raw_dry, raw_wet
+        info = sf.info(bd)
+        fs, n0 = info.samplerate, info.frames
+        st, en = vfx.extent(op, fs, n0)
+        i0, i1 = vfx._range(op, fs, n0)
+        a = max(0, min(st, i0) - int(0.5 * fs), i0 - int(4 * fs))
+        b = min(max(en, n0), max(en, i1) + int(0.3 * fs), i1 + int(4 * fs))
+        d = a / fs
+        sop = [op[0], op[1] - d, op[2] - d] + list(op[3:])            # the op in slice time
+        dry, _ = sf.read(bd, dtype="float32", always_2d=True, start=a, stop=min(n0, b))
+        wet, _ = sf.read(bw, dtype="float32", always_2d=True, start=a, stop=min(n0, b))
+        dry = vfx.apply(dry.copy(), fs, sop)
+        wet = vfx.apply(wet.copy(), fs, sop, wet=True)
+        lo, hi = 0, b - a
+    else:
+        r = prepare_track(raw_dry, raw_wet, ops, sources, 0.0, "preview")
+        dry, fs = sf.read(r["dry"], dtype="float32", always_2d=True)
+        wet, _ = sf.read(r["wet"], dtype="float32", always_2d=True)
+        n0 = sf.info(raw_dry).frames
+        st, en = vfx.extent(op, fs, n0)
+        i0, i1 = vfx._range(op, fs, n0)
+        if op[2] is None:                                 # whole vocal: 12 s from the first sung part
+            loud = np.flatnonzero(np.abs(dry).max(axis=1) > 10 ** (-40 / 20))
+            lo = max(0, (int(loud[0]) if len(loud) else 0) - int(0.3 * fs))
+            hi = lo + int(12 * fs)
+        else:
+            lo = max(0, min(st, i0) - int(0.5 * fs), i0 - int(4 * fs))
+            hi = min(len(dry), max(en, i1) + int(0.3 * fs), i1 + int(4 * fs))
+    n = min(len(dry), len(wet), hi)
+    y = _ensure_stereo(dry[lo:n]) + _ensure_stereo(wet[lo:n]) * fx_gain(fx)
     y = np.clip(y, -1.0, 1.0).astype(np.float32)
     out = os.path.join(CACHE, "vfx_preview.wav")
     os.makedirs(CACHE, exist_ok=True)

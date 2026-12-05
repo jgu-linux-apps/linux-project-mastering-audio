@@ -14,6 +14,10 @@ from ..engine import vocal as V  # noqa: E402
 from ..i18n import tr  # noqa: E402
 from .. import log as L  # noqa: E402
 
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+
+_PREVIEW_EX = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vfx-preview")
+
 # slider params per effect: (key, step, unit)
 SLIDERS = {
     "echo": [("time_ms", 5, "ms"), ("feedback", 0.01, "%"), ("tone_hz", 100, "Hz"), ("mix", 0.01, "%")],
@@ -227,7 +231,8 @@ def open_dialog(page, kind=None, edit=None):
             player["p"] = pb
             prev_btn.set_icon_name("media-playback-stop-symbolic")
             return False
-        page.ex.submit(V.render_fx_preview, *o.raw, ops, sources, op, o.fx).add_done_callback(
+        # 1.2.1: own thread – not queued behind the project's renders in the shared process pool
+        _PREVIEW_EX.submit(V.render_fx_preview, *o.raw, ops, sources, op, o.fx).add_done_callback(
             lambda f: GLib.idle_add(got, f))
 
     def reset(*_):
